@@ -116,6 +116,32 @@ python -m abm.disclosure.experiments --spec configs/disclosure_quickstart_v1.jso
 
 运行实证估计脚本还需 `python -m pip install -c requirements-lock.txt -e ".[empirical]"`，包含 pandas 和 openpyxl。授权数据单独准备；公开机制测试使用合成数据，不依赖这些输入。H2/I3 辅助区间与 H3 同预算对比的重算方法见[修正流程](docs/review_corrections_20261116.md)，输出应写入新目录。
 
+### 有 GPU / 无 GPU（纯 CPU）批量加速适配
+
+核心包仅依赖 `numpy` 和 `duckdb`，无需安装任何加速库即可在多核 CPU 上零依赖并行（`numpy-mp`，0-ULP 比特级一致）。通过可选依赖分组，项目用同一套 API 清晰区分**无 GPU 版本**与**有 GPU 版本**：
+
+| 版本 | 安装方式 | 实际后端 | 适用场景 |
+|---|---|---|---|
+| **基础版（无 GPU，零额外依赖）** | `pip install -e .` | `numpy` / `numpy-mp`（0-ULP 精确参考） | 默认审计、CI、严格 SHA-256 复现 |
+| **无 GPU 加速版（纯 CPU）** | `pip install -e ".[cpu]"` | `numba:cpu`（融合单趟多核 LLVM JIT） | 无独立显卡的笔记本或纯 CPU 服务器 |
+| **有 GPU 加速版（CUDA / MPS）** | `pip install -e ".[gpu]"`（NVIDIA 显卡请配合官方 CUDA 版 PyTorch wheel） | `gpu:cuda` / `gpu:mps`（零同步批量张量 + 自动显存分块） | 大规模多种子扫参 / 校准（64–4,096+ 条轨迹） |
+
+一键检查当前机器硬件与可用后端，或运行批量仿真：
+
+```sh
+python -m abm.compute --info
+python -m abm.compute --config configs/stage1.json --seeds 64 --days 1000 --backend auto
+```
+
+```python
+import abm
+
+# 自动适配：有 GPU 且批量较大时走 GPU，否则平滑回退到无 GPU 的 CPU 后端；
+# 也可用 backend="gpu" / backend="cpu" 或环境变量 ABM_BACKEND 强制指定。
+batch = abm.simulate_batch("configs/stage1.json", seeds=64, backend="auto")
+print(batch.summary())
+```
+
 ## 在这个项目上做研究
 
 - **换一个领域，只需一份 JSON。** “真实属性与披露属性”的信号博弈不只出现在 ESG 中：复制 [`configs/domains/esg.json`](configs/domains/esg.json)，就可以研究碳排放声明、盈余管理或 AI-washing。

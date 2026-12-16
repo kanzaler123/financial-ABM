@@ -106,6 +106,32 @@ Developers: `python -m pip install -c requirements-lock.txt -e ".[all,dev]"` the
 
 For the empirical estimation scripts, install `python -m pip install -c requirements-lock.txt -e ".[empirical]"`; this includes pandas and openpyxl. Licensed inputs remain separate. Public mechanism tests use synthetic data and do not require those inputs. See the [correction workflow](docs/review_corrections_20261116.md) to recompute H2/I3 auxiliary intervals and H3 equal-budget contrasts into new outputs.
 
+### GPU vs. CPU (No-GPU) batch acceleration
+
+The core package requires only `numpy` and `duckdb` and automatically scales multi-seed Stage 1 sweeps across available CPU cores (`numpy-mp`) with zero extra dependencies. Optional extras add dedicated no-GPU and GPU backends behind one unified API:
+
+| Edition | Install command | Backend used | Best for |
+|---|---|---|---|
+| **Core (no-GPU, zero extra deps)** | `pip install -e .` | `numpy` / `numpy-mp` (0-ULP exact) | Default audits, CI, exact SHA-256 parity |
+| **CPU accelerated (no-GPU)** | `pip install -e ".[cpu]"` | `numba:cpu` (fused multi-core LLVM JIT) | Laptops / servers without a GPU |
+| **GPU accelerated (CUDA / MPS)** | `pip install -e ".[gpu]"` *(install a CUDA PyTorch wheel on NVIDIA GPUs)* | `gpu:cuda` / `gpu:mps` (batched PyTorch, auto VRAM chunking) | Large multi-seed sweeps (64–4,096+ trajectories) |
+
+Check detected hardware and run a batch from CLI or Python:
+
+```sh
+python -m abm.compute --info
+python -m abm.compute --config configs/stage1.json --seeds 64 --days 1000 --backend auto
+```
+
+```python
+import abm
+
+# Auto-selects GPU for large batches when available, or falls back cleanly to CPU (no-GPU).
+# Force a specific mode with backend="gpu" or backend="cpu" (or ABM_BACKEND env var).
+batch = abm.simulate_batch("configs/stage1.json", seeds=64, backend="auto")
+print(batch.summary())
+```
+
 ## Build on it
 
 - **A new domain is a JSON file.** The disclosure game, a true attribute versus a reported one, is not specific to ESG: copy [`configs/domains/esg.json`](configs/domains/esg.json) and model carbon claims, earnings management or AI-washing.
