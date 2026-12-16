@@ -120,11 +120,13 @@ class DomainSpec:
     def __post_init__(self) -> None:
         if not self.name or not self.attribute_label:
             raise ValueError("domain name and attribute label are required")
-        if self.direction not in (1, -1):
+        if type(self.direction) is not int or self.direction not in (1, -1):
             raise ValueError("direction must be +1 or -1")
         for item in fields(self):
             value = getattr(self, item.name)
-            if isinstance(value, float) and not math.isfinite(value):
+            if item.type in (float, "float") and (
+                isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            ):
                 raise ValueError(f"{item.name} must be finite")
         if self.initial_sd <= 0 or self.raw_lower >= self.raw_upper:
             raise ValueError("initial_sd must be positive and raw bounds ordered")
@@ -249,6 +251,7 @@ class DomainSpec:
         return {
             item.name: list(getattr(self, item.name)) if item.name == "size_cost_multipliers"
             else [list(pair) for pair in self.initial_empirical_distribution] if item.name == "initial_empirical_distribution"
+            else dict(self.action_labels) if item.name == "action_labels"
             else getattr(self, item.name)
             for item in fields(self)
             if (item.name != "initial_empirical_distribution" or self.initial_empirical_distribution)
@@ -264,11 +267,11 @@ class DomainSpec:
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "DomainSpec":
+        values = {key: value for key, value in payload.items() if not key.startswith("_")}
         known = {item.name for item in fields(cls)}
-        unknown = set(payload) - known
+        unknown = set(values) - known
         if unknown:
             raise ValueError(f"unknown domain keys: {sorted(unknown)}")
-        values = {key: value for key, value in payload.items() if not key.startswith("_")}
         values["size_cost_multipliers"] = tuple(float(value) for value in values["size_cost_multipliers"])
         if "initial_empirical_distribution" in values:
             values["initial_empirical_distribution"] = tuple(

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import math
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
@@ -64,49 +65,39 @@ class DailyAudit:
     strategy_counts: tuple[int, int, int]
 
     def to_dict(self) -> dict[str, object]:
-        return {
-            "day": self.day,
-            "settlement_id": self.settlement_id,
-            "price_before": self.price_before,
-            "mid_price_after": self.mid_price_after,
-            "execution_price": self.execution_price,
-            "bid_price": self.bid_price,
-            "ask_price": self.ask_price,
-            "spread": self.spread,
-            "depth": self.depth,
-            "order_flow_imbalance": self.order_flow_imbalance,
-            "order_flow_surprise": self.order_flow_surprise,
-            "fundamental_value": self.fundamental_value,
-            "public_news_return": self.public_news_return,
-            "public_news_impact": self.public_news_impact,
-            "value_information_updates": self.value_information_updates,
-            "mean_subjective_value": self.mean_subjective_value,
-            "mean_absolute_pending_information": (
-                self.mean_absolute_pending_information
-            ),
-            "demand_log_return": self.demand_log_return,
-            "permanent_impact": self.permanent_impact,
-            "transient_impact": self.transient_impact,
-            "transient_impact_change": self.transient_impact_change,
-            "price_cap_hit": self.price_cap_hit,
-            "effective_liquidity": self.effective_liquidity,
-            "submitted_order_count": self.submitted_order_count,
-            "submitted_net_demand": self.submitted_net_demand,
-            "executed_net_demand": self.executed_net_demand,
-            "volume": self.volume,
-            "transaction_cost": self.transaction_cost,
-            "total_cash": self.total_cash,
-            "total_shares": self.total_shares,
-            "cash_error": self.cash_error,
-            "share_error": self.share_error,
-            "minimum_agent_cash": self.minimum_agent_cash,
-            "minimum_agent_position": self.minimum_agent_position,
-            "market_maker_cash": self.market_maker_cash,
-            "market_maker_inventory": self.market_maker_inventory,
-            "strategy_counts": dict(
-                zip(STRATEGY_NAMES, self.strategy_counts, strict=True)
-            ),
-        }
+        payload = asdict(self)
+        payload["strategy_counts"] = dict(zip(STRATEGY_NAMES, self.strategy_counts, strict=True))
+        return payload
+
+
+_RESULT_ARRAY_FIELDS = (
+    "prices",
+    "execution_prices",
+    "spreads",
+    "depths",
+    "order_flow_imbalance",
+    "order_flow_surprise",
+    "public_news_impacts",
+    "permanent_impacts",
+    "transient_impacts",
+    "fundamentals",
+    "volumes",
+    "submitted_net_demand",
+    "executed_net_demand",
+    "total_cash",
+    "total_shares",
+    "strategy_counts",
+    "final_agent_cash",
+    "final_agent_positions",
+    "final_strategies",
+)
+
+
+def _write_json_file(path: Path, payload: object) -> None:
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,47 +131,18 @@ class SimulationResult:
 
     def fingerprint(self) -> str:
         digest = hashlib.sha256()
-        digest.update(
-            f"{self.burn_in_days}:{self.price_formation}".encode("utf-8")
-        )
-        for array in (
-            self.prices,
-            self.execution_prices,
-            self.spreads,
-            self.depths,
-            self.order_flow_imbalance,
-            self.order_flow_surprise,
-            self.public_news_impacts,
-            self.permanent_impacts,
-            self.transient_impacts,
-            self.fundamentals,
-            self.volumes,
-            self.submitted_net_demand,
-            self.executed_net_demand,
-            self.total_cash,
-            self.total_shares,
-            self.strategy_counts,
-            self.final_agent_cash,
-            self.final_agent_positions,
-            self.final_strategies,
-        ):
-            digest.update(np.ascontiguousarray(array).tobytes())
-        digest.update(
-            json.dumps(
-                [audit.to_dict() for audit in self.daily_audits],
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            ).encode("utf-8")
-        )
-        digest.update(
-            json.dumps(
-                [audit.to_dict() for audit in self.learning_audits],
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            ).encode("utf-8")
-        )
+        digest.update(f"{self.burn_in_days}:{self.price_formation}".encode("utf-8"))
+        for name in _RESULT_ARRAY_FIELDS:
+            digest.update(np.ascontiguousarray(getattr(self, name)).tobytes())
+        for audits in (self.daily_audits, self.learning_audits):
+            digest.update(
+                json.dumps(
+                    [audit.to_dict() for audit in audits],
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode("utf-8")
+            )
         return digest.hexdigest()
 
     def summary(self) -> dict[str, object]:
@@ -239,81 +201,28 @@ class SimulationResult:
         )
         np.savez_compressed(
             destination / "state_arrays.npz",
-            prices=self.prices,
-            execution_prices=self.execution_prices,
-            spreads=self.spreads,
-            depths=self.depths,
-            order_flow_imbalance=self.order_flow_imbalance,
-            order_flow_surprise=self.order_flow_surprise,
-            public_news_impacts=self.public_news_impacts,
-            permanent_impacts=self.permanent_impacts,
-            transient_impacts=self.transient_impacts,
-            fundamentals=self.fundamentals,
-            volumes=self.volumes,
-            submitted_net_demand=self.submitted_net_demand,
-            executed_net_demand=self.executed_net_demand,
-            total_cash=self.total_cash,
-            total_shares=self.total_shares,
-            strategy_counts=self.strategy_counts,
-            final_agent_cash=self.final_agent_cash,
-            final_agent_positions=self.final_agent_positions,
-            final_strategies=self.final_strategies,
+            **{name: getattr(self, name) for name in _RESULT_ARRAY_FIELDS},
         )
-        (destination / "config.json").write_text(
-            json.dumps(
-                config.to_dict(),
-                ensure_ascii=False,
-                sort_keys=True,
-                indent=2,
-                allow_nan=False,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        (destination / "summary.json").write_text(
-            json.dumps(
-                self.summary(),
-                ensure_ascii=False,
-                sort_keys=True,
-                indent=2,
-                allow_nan=False,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        (destination / "run_manifest.json").write_text(
-            json.dumps(
-                manifest.to_dict(),
-                ensure_ascii=False,
-                sort_keys=True,
-                indent=2,
-                allow_nan=False,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        with (destination / "daily_audit.jsonl").open("w", encoding="utf-8") as log:
-            for audit in self.daily_audits:
-                log.write(
-                    json.dumps(
-                        audit.to_dict(),
-                        ensure_ascii=False,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        allow_nan=False,
-                    )
-                    + "\n"
+        _write_json_file(destination / "config.json", config.to_dict())
+        _write_json_file(destination / "summary.json", self.summary())
+        _write_json_file(destination / "run_manifest.json", manifest.to_dict())
+        (destination / "daily_audit.jsonl").write_text(
+            "".join(
+                json.dumps(
+                    audit.to_dict(),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
                 )
-        (destination / "learning_audit.json").write_text(
-            json.dumps(
-                [audit.to_dict() for audit in self.learning_audits],
-                ensure_ascii=False,
-                sort_keys=True,
-                indent=2,
-                allow_nan=False,
-            )
-            + "\n",
+                + "\n"
+                for audit in self.daily_audits
+            ),
             encoding="utf-8",
+        )
+        _write_json_file(
+            destination / "learning_audit.json",
+            [audit.to_dict() for audit in self.learning_audits],
         )
         write_telemetry(self.telemetry_events, destination)
         from .visualization import create_stage1_visualizations
@@ -505,10 +414,8 @@ class MarketHarness:
         performance_wealth_before = self.population.wealth(price_before)
         trade_wealth_before = performance_wealth_before
         if day_index > 0:
-            previous_log_return = float(
-                np.log(
-                    self.prices[day_index] / self.prices[day_index - 1]
-                )
+            previous_log_return = math.log(
+                float(self.prices[day_index]) / float(self.prices[day_index - 1])
             )
             self.volatility_ewma = (
                 self.config.volatility_ewma_decay * self.volatility_ewma
@@ -521,14 +428,14 @@ class MarketHarness:
                 + (1.0 - self.config.volatility_reference_decay)
                 * previous_log_return**2
             )
-        realized_volatility = float(np.sqrt(self.volatility_ewma))
-        realized_volatility_reference = float(
-            np.sqrt(self.volatility_reference_ewma)
-        )
+        realized_volatility = math.sqrt(self.volatility_ewma)
+        realized_volatility_reference = math.sqrt(self.volatility_reference_ewma)
+        price_history_view = self.prices[: day_index + 1]
+        price_history_view.flags.writeable = False
         observation = MarketObservation(
             price=price_before,
             fundamental_value=fundamental_value,
-            price_history=self.prices[: day_index + 1].copy(),
+            price_history=price_history_view,
             public_news_return=public_news_return,
             realized_volatility=realized_volatility,
             realized_volatility_reference=realized_volatility_reference,
@@ -543,6 +450,7 @@ class MarketHarness:
             observation, self.population, self.noise_rng
         )
         submitted_net = float(submitted.sum())
+        submitted_order_count = int(np.count_nonzero(submitted))
         quote = self.order_book.quote(
             submitted_orders=submitted,
             public_news_impact=public_news_impact,
@@ -554,11 +462,9 @@ class MarketHarness:
         # The margin floor is computed against a worst-case price that also
         # covers plausible news moves, so a forced cover stays affordable
         # even when a news jump pushes execution above the price-cap bound.
-        margin_floor_price = price_before * float(
-            np.exp(
-                self.config.max_log_return
-                + 4.0 * self.config.fundamental_volatility
-            )
+        margin_floor_price = price_before * math.exp(
+            self.config.max_log_return
+            + 4.0 * self.config.fundamental_volatility
         )
         settlement = self.settlement.settle(
             population=self.population,
@@ -583,24 +489,21 @@ class MarketHarness:
             transaction_costs=settlement.transaction_costs,
         )
 
+        executed_volume = float(np.abs(settlement.executed_orders).sum())
+        executed_net = float(settlement.executed_orders.sum())
+        transaction_cost_total = float(settlement.transaction_costs.sum())
         self.prices[day] = quote.mid_price_after
         self.execution_prices[day_index] = execution_price
         self.spreads[day_index] = quote.spread
         self.depths[day_index] = quote.depth
-        self.order_flow_imbalance[day_index] = (
-            quote.order_flow_imbalance
-        )
+        self.order_flow_imbalance[day_index] = quote.order_flow_imbalance
         self.order_flow_surprise[day_index] = quote.order_flow_surprise
-        self.public_news_impacts[day_index] = (
-            quote.public_news_impact
-        )
+        self.public_news_impacts[day_index] = quote.public_news_impact
         self.permanent_impacts[day_index] = quote.permanent_impact
         self.transient_impacts[day_index] = quote.transient_impact
-        self.volumes[day_index] = float(np.abs(settlement.executed_orders).sum())
+        self.volumes[day_index] = executed_volume
         self.submitted_net_demand[day_index] = submitted_net
-        self.executed_net_demand[day_index] = float(
-            settlement.executed_orders.sum()
-        )
+        self.executed_net_demand[day_index] = executed_net
         total_cash = float(self.population.cash.sum()) + self.market_maker_cash
         total_shares = (
             float(self.population.positions.sum()) + self.market_maker_inventory
@@ -611,6 +514,7 @@ class MarketHarness:
         self.population.validate(
             allow_short=self.config.max_short_leverage > 0,
             price=quote.mid_price_after,
+            wealth=wealth_after,
         )
         if self.market_maker_cash < -1e-7:
             raise RuntimeError("market maker has negative cash")
@@ -632,6 +536,7 @@ class MarketHarness:
             raise RuntimeError(f"duplicate settlement detected on day {day}")
         self._settlement_ids.add(settlement_id)
 
+        counts_before_learning = self.population.counts()
         audit = DailyAudit(
             day=day,
             settlement_id=settlement_id,
@@ -662,11 +567,11 @@ class MarketHarness:
             transient_impact_change=quote.transient_impact_change,
             price_cap_hit=quote.price_cap_hit,
             effective_liquidity=quote.depth,
-            submitted_order_count=int(np.count_nonzero(submitted)),
+            submitted_order_count=submitted_order_count,
             submitted_net_demand=submitted_net,
-            executed_net_demand=float(settlement.executed_orders.sum()),
-            volume=float(np.abs(settlement.executed_orders).sum()),
-            transaction_cost=float(settlement.transaction_costs.sum()),
+            executed_net_demand=executed_net,
+            volume=executed_volume,
+            transaction_cost=transaction_cost_total,
             total_cash=total_cash,
             total_shares=total_shares,
             cash_error=cash_error,
@@ -675,10 +580,11 @@ class MarketHarness:
             minimum_agent_position=float(self.population.positions.min()),
             market_maker_cash=self.market_maker_cash,
             market_maker_inventory=self.market_maker_inventory,
-            strategy_counts=tuple(int(value) for value in self.population.counts()),
+            strategy_counts=tuple(int(value) for value in counts_before_learning),
         )
         self.daily_audits.append(audit)
 
+        learning_ran = False
         if self.config.learning_enabled and day % self.config.learning_interval == 0:
             self.learning_audits.append(
                 self.imitator.update(
@@ -688,10 +594,12 @@ class MarketHarness:
                     rng=self.learning_rng,
                 )
             )
+            learning_ran = True
         elif day % self.config.learning_interval == 0:
             self.performance.reset()
 
-        self.strategy_count_history[day] = self.population.counts()
+        counts_after_learning = self.population.counts() if learning_ran else counts_before_learning
+        self.strategy_count_history[day] = counts_after_learning
         daily_return = quote.mid_price_after / price_before - 1.0
         return_start = max(1, day - 19)
         recent_returns = (
@@ -699,7 +607,6 @@ class MarketHarness:
             / self.prices[return_start - 1 : day]
             - 1.0
         )
-        counts_after_learning = self.strategy_count_history[day]
         telemetry_event = TelemetryEvent(
             run_id=self.run_id,
             sim_time=day,
@@ -735,8 +642,8 @@ class MarketHarness:
                 "transient_impact_change": quote.transient_impact_change,
                 "price_cap_hit": quote.price_cap_hit,
                 "effective_liquidity": quote.depth,
-                "submitted_order_count": int(np.count_nonzero(submitted)),
-                "volume": audit.volume,
+                "submitted_order_count": submitted_order_count,
+                "volume": executed_volume,
                 "value_share": float(
                     counts_after_learning[0] / self.config.population_size
                 ),

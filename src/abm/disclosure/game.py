@@ -50,7 +50,7 @@ would manufacture a "transition" out of the update rule itself.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from statistics import NormalDist
 
 import numpy as np
@@ -614,23 +614,10 @@ class DisclosureResult:
 
     def fingerprint(self) -> str:
         digest = hashlib.sha256(self.market.fingerprint().encode("ascii"))
-        for array in (
-            self.true_goodness, self.inflation, self.impact_share, self.impact_wealth_share,
-            self.pricing_slope, self.actions, self.amounts, self.detections,
-            self.cost_fraction, self.penalty_fraction, self.subsidy_fraction,
-            self.financing_rate, self.financing_cost, self.financing_value_adjustment,
-            self.public_signal, self.planning_signal, self.disclosure_error,
-            self.audit_selected, self.audit_publications, self.verified_goodness, self.action_due_day,
-            self.applied_resource_cost, self.applied_fine, self.applied_subsidy,
-            self.learning_states, self.learning_groups, self.valid_actions,
-            self.learning_rewards, self.learning_transition, self.unvisited_state,
-            self.learning_choices, self.coverage_forced, self.learning_update, self.wash_cost_ratio,
-            self.audit_probability, self.audit_flags,
-            self.assurer_assignment, self.assurance_checked_inflated, self.assurance_corrections,
-            self.assurer_quality, self.assurer_inflation_share, self.assurer_liability_events,
-            self.reversion_anchor,
-            self.assurance_fee, self.assurance_effort_cost,
-        ):
+        for item in fields(self):
+            if item.name == "market":
+                continue
+            array = getattr(self, item.name)
             if array is None:
                 continue
             contiguous = np.ascontiguousarray(array)
@@ -802,18 +789,13 @@ class DisclosureMarket(CrossSectionMarket):
                           if assured else None)
         self.assurance_fee_history = np.zeros((days, firms)) if assured else None
         self.assurance_effort_cost_history = np.zeros((days, firms)) if assured else None
-        self.applied_resource_cost_history = None
-        self.applied_fine_history = None
-        self.applied_subsidy_history = None
-        self.learning_state_history = None
-        self.learning_group_history = None
-        self.valid_action_history = None
-        self.learning_reward_history = None
-        self.learning_transition_history = None
-        self.unvisited_state_history = None
-        self.choice_history = None
-        self.coverage_forced_history = None
-        self.learning_update_history = None
+        for attr in (
+            "applied_resource_cost_history", "applied_fine_history", "applied_subsidy_history",
+            "learning_state_history", "learning_group_history", "valid_action_history",
+            "learning_reward_history", "learning_transition_history", "unvisited_state_history",
+            "choice_history", "coverage_forced_history", "learning_update_history",
+        ):
+            setattr(self, attr, None)
         self.empirical_belief: EmpiricalBeliefLearner | None = None
         if config.firm_policy in ("npv_discrete", "q_learning"):
             self.pending_resource_cost = np.zeros(firms)
@@ -986,6 +968,7 @@ class DisclosureMarket(CrossSectionMarket):
         if np.any(self.firms.intrinsic_value <= 0) or not np.isfinite(self.firms.intrinsic_value).all():
             raise ValueError(f"firm expenditure exhausts the value anchor on day {day}")
         if self.assurance is not None:
+            self.assurance.signed_by[self.attributes.inflation <= 0] = -1
             self._assurance_checks(day)
         if self.applied_resource_cost_history is not None:
             self.applied_resource_cost_history[day] = self.pending_resource_cost
@@ -1143,7 +1126,7 @@ class DisclosureMarket(CrossSectionMarket):
         if day % cfg.firm_decision_interval == 0:
             self._audit_and_decide(day, day // cfg.firm_decision_interval)
         if day % cfg.imitation_interval == 0:
-            self._imitate()
+            self._imitate(day)
         self._record_attributes(day)
 
     def _audit_and_decide(self, day: int, period: int) -> None:
@@ -1225,15 +1208,20 @@ class DisclosureMarket(CrossSectionMarket):
         disclosure_delay = self.domain.disclosure_delay_days if regime.disclosure_delay_days is None else regime.disclosure_delay_days
         wash_due = day + max(1, disclosure_delay)
         # Audit probabilities firms plan with: their own ones if the targeting rule is public.
-        executed_band = self.stackelberg_next_band
-        executed_band_count = self.stackelberg_next_band_count
+        in_stackelberg = regime.audit_allocation in STACKELBERG_ALLOCATIONS
+        executed_band = self.stackelberg_next_band if in_stackelberg else None
+        executed_band_count = self.stackelberg_next_band_count if in_stackelberg else 0
+        if not in_stackelberg:
+            self.stackelberg_next_probability = None
+            self.stackelberg_next_band = None
+            self.stackelberg_next_band_count = 0
         planned = first_planned = flag_room = None
         cached_benefit: FloatArray | None = None
         if regime.audit_allocation == "value" and regime.audit_rule_public:
             planned = probability
         elif regime.audit_allocation == "jump" and regime.audit_rule_public:
             planned, first_planned, flag_room = self._jump_plan(day, regime, flagged)
-        elif regime.audit_allocation in STACKELBERG_ALLOCATIONS:
+        elif in_stackelberg:
             cached_benefit = self.marginal_financing_saving()
             next_prob, next_band = self._stackelberg_probabilities_with_bands(day, regime, benefit=cached_benefit)
             if next_band is not None and regime.audit_commitment_buckets >= 2 and regime.audit_rule_public:
@@ -1262,53 +1250,24 @@ class DisclosureMarket(CrossSectionMarket):
                 regime=regime,
                 post_audit_report=post_audit_report,
             )
-        new_case_fine = None
-        if regime.fixed_fine and regime.fixed_fine_basis == "report":
-            # Every new inflated report carries its own fine whatever the stock it joins.
-            new_case_fine = regime.fixed_fine / self.prices
-        elif regime.fixed_fine:
-            new_case_fine = regime.fixed_fine / self.prices * new_case_probability(
-                state.inflation, state.pending, decision_day=day, wash_due=wash_due,
-                period_days=self.config.firm_decision_interval,
-                audit_probability=regime.audit_probability if planned is None else planned,
-            )
+        new_case_fine = self._compute_new_case_fine(
+            day=day, wash_due=wash_due, fixed_fine=regime.fixed_fine, fixed_fine_basis=regime.fixed_fine_basis,
+            audit_probability=regime.audit_probability if planned is None else planned,
+        )
         if self.config.firm_policy == "npv":
             benefit = self.marginal_financing_saving() if cached_benefit is None else cached_benefit
-
-            def decide(assurance_probability: FloatArray | None = None) -> FirmChoices:
-                return npv_choices(
-                    benefit=benefit,
-                    cost_of_capital=np.full(self.config.n_firms, self.config.firm_discount_rate),
-                    marginal_cost=state.marginal_cost(self.domain),
-                    regime=regime,
-                    domain=self.domain,
-                    period_days=self.config.firm_decision_interval,
-                    improve_capacity=improve_capacity,
-                    inflate_capacity=inflate_capacity,
-                    horizon_days=self.config.financing_horizon_days,
-                    repricing_interval=self.config.financing_repricing_interval,
-                    decision_day=day,
-                    published_now=published,
-                    new_case_fine=new_case_fine,
-                    wash_cost_ratio=state.wash_cost_ratio,
-                    real_persistence=self.real_persistence,
-                    audit_probability=planned,
-                    first_audit_probability=first_planned,
-                    flag_room=flag_room,
-                    assurance_probability=assurance_probability,
-                )
-
+            decide = self._make_npv_decider(
+                day=day, regime=regime, benefit=benefit, published=published,
+                improve_capacity=improve_capacity, inflate_capacity=inflate_capacity,
+                new_case_fine=new_case_fine, audit_probability=planned,
+                first_audit_probability=first_planned, flag_room=flag_room,
+            )
             if self.assurance is not None and regime.assurance_scope != "none":
                 self._assurance_year(
-                    day,
-                    regime,
-                    lambda a: decide(a).npv,
+                    day, regime, lambda a: decide(a).npv,
                     audit_probabilities_vec=planned if isinstance(planned, np.ndarray) else None,
                 )
-                history = self.assurance.history
-                history["assurer_assignment"][period] = self.assurance.client_of
-                history["assurer_quality"][period] = self.assurance.quality
-                history["assurer_inflation_share"][period] = self.assurance.share
+                self._record_assurance_period(period)
                 choices = decide(self.assurance.firm_quality())
             else:
                 choices = decide()
@@ -1362,6 +1321,50 @@ class DisclosureMarket(CrossSectionMarket):
         self.cost_history[period] = choices.cost_fraction
         self.penalty_history[period] = penalty
         self.subsidy_history[period] = choices.subsidy_fraction
+
+    def _compute_new_case_fine(
+        self, *, day: int, wash_due: int, fixed_fine: float, fixed_fine_basis: str,
+        audit_probability: float | FloatArray,
+    ) -> FloatArray | None:
+        if not fixed_fine:
+            return None
+        if fixed_fine_basis == "report":
+            return fixed_fine / self.prices
+        return fixed_fine / self.prices * new_case_probability(
+            self.attributes.inflation, self.attributes.pending, decision_day=day, wash_due=wash_due,
+            period_days=self.config.firm_decision_interval, audit_probability=audit_probability,
+        )
+
+    def _make_npv_decider(
+        self, *, day: int, regime: PolicyRegime, benefit: FloatArray, published: NDArray[np.bool_],
+        improve_capacity: FloatArray, inflate_capacity: FloatArray, new_case_fine: FloatArray | None,
+        audit_probability: float | FloatArray | None = None, first_audit_probability: float | None = None,
+        flag_room: FloatArray | None = None,
+    ):
+        cfg, state = self.config, self.attributes
+        cost_of_capital = np.full(cfg.n_firms, cfg.firm_discount_rate, dtype=np.float64)
+        marginal_cost = state.marginal_cost(self.domain)
+
+        def decide(assurance_probability: FloatArray | None = None) -> FirmChoices:
+            return npv_choices(
+                benefit=benefit, cost_of_capital=cost_of_capital, marginal_cost=marginal_cost,
+                regime=regime, domain=self.domain, period_days=cfg.firm_decision_interval,
+                improve_capacity=improve_capacity, inflate_capacity=inflate_capacity,
+                horizon_days=cfg.financing_horizon_days, repricing_interval=cfg.financing_repricing_interval,
+                decision_day=day, published_now=published, new_case_fine=new_case_fine,
+                wash_cost_ratio=state.wash_cost_ratio, real_persistence=self.real_persistence,
+                audit_probability=audit_probability, first_audit_probability=first_audit_probability,
+                flag_room=flag_room, assurance_probability=assurance_probability,
+            )
+
+        return decide
+
+    def _record_assurance_period(self, period: int) -> None:
+        assert self.assurance is not None
+        history = self.assurance.history
+        history["assurer_assignment"][period] = self.assurance.client_of
+        history["assurer_quality"][period] = self.assurance.quality
+        history["assurer_inflation_share"][period] = self.assurance.share
 
     def _claimed_report(self) -> FloatArray:
         """Each firm's report as a regulator reads it: true value plus inflation, at most the report bound."""
@@ -1588,7 +1591,7 @@ class DisclosureMarket(CrossSectionMarket):
         public risk band's target audit rate ``q_g`` (``announced_band_rates``); fines, proportional
         penalties, and assurance provider quality remain strictly learned online with zero leakage.
         """
-        cfg, domain, state = self.config, self.domain, self.attributes
+        cfg = self.config
         belief = self.empirical_belief
         assert belief is not None
         size = cfg.n_firms
@@ -1635,44 +1638,16 @@ class DisclosureMarket(CrossSectionMarket):
         use_vec_with_assurance = self.audit_targeting or band_rates_announced
         emp_audit_arg: FloatArray | None = None if (assured_active and not use_vec_with_assurance) else emp_q_vec
 
-        emp_new_case_fine: FloatArray | None = None
-        if emp_fine > 0.0:
-            if regime.fixed_fine_basis == "report":
-                emp_new_case_fine = emp_fine / self.prices
-            else:
-                emp_new_case_fine = emp_fine / self.prices * new_case_probability(
-                    state.inflation,
-                    state.pending,
-                    decision_day=day,
-                    wash_due=wash_due,
-                    period_days=cfg.firm_decision_interval,
-                    audit_probability=emp_q_scalar if (assured_active and not use_vec_with_assurance) else emp_q_vec,
-                )
-
+        emp_new_case_fine = self._compute_new_case_fine(
+            day=day, wash_due=wash_due, fixed_fine=emp_fine, fixed_fine_basis=regime.fixed_fine_basis,
+            audit_probability=emp_q_scalar if (assured_active and not use_vec_with_assurance) else emp_q_vec,
+        )
         benefit = self.marginal_financing_saving() if cached_benefit is None else cached_benefit
-        marginal_cost = state.marginal_cost(domain)
-        cost_of_capital = np.full(size, cfg.firm_discount_rate, dtype=np.float64)
-
-        def decide(assurance_probability: FloatArray | None = None) -> FirmChoices:
-            return npv_choices(
-                benefit=benefit,
-                cost_of_capital=cost_of_capital,
-                marginal_cost=marginal_cost,
-                regime=emp_regime,
-                domain=domain,
-                period_days=cfg.firm_decision_interval,
-                improve_capacity=improve_capacity,
-                inflate_capacity=inflate_capacity,
-                horizon_days=cfg.financing_horizon_days,
-                repricing_interval=cfg.financing_repricing_interval,
-                decision_day=day,
-                published_now=published,
-                new_case_fine=emp_new_case_fine,
-                wash_cost_ratio=state.wash_cost_ratio,
-                real_persistence=self.real_persistence,
-                audit_probability=emp_audit_arg,
-                assurance_probability=assurance_probability,
-            )
+        decide = self._make_npv_decider(
+            day=day, regime=emp_regime, benefit=benefit, published=published,
+            improve_capacity=improve_capacity, inflate_capacity=inflate_capacity,
+            new_case_fine=emp_new_case_fine, audit_probability=emp_audit_arg,
+        )
 
         # 3. Assurance year (Discounted Thompson Sampling over empirical provider Beta posteriors;
         # zero access to true provider quality self.assurance.quality).
@@ -1690,25 +1665,22 @@ class DisclosureMarket(CrossSectionMarket):
                 )
 
             self._assurance_year(
-                day,
-                regime,
-                None,
-                provider_selector=selector,
+                day, regime, None, provider_selector=selector,
                 audit_probabilities_vec=public_audit_probabilities,
             )
-            history = self.assurance.history
-            history["assurer_assignment"][period] = self.assurance.client_of
-            history["assurer_quality"][period] = self.assurance.quality
-            history["assurer_inflation_share"][period] = self.assurance.share
+            self._record_assurance_period(period)
             client_of = self.assurance.client_of
             rows = np.arange(size)
             emp_firm_a = np.where(client_of >= 0, provider_draws[rows, np.maximum(client_of, 0)], 0.0)
             return decide(emp_firm_a)
         return decide()
 
-    def _imitate(self) -> None:
+    def _imitate(self, day: int | None = None) -> None:
         cfg, investors = self.config, self.investors
-        wealth = investors.wealth(self.prices)
+        if day is not None and self._last_recorded_wealth_day == day and self._last_recorded_wealth is not None:
+            wealth = self._last_recorded_wealth
+        else:
+            wealth = investors.wealth(self.prices)
         growth = wealth / self.window_wealth - 1.0
         self.window_wealth = wealth
         impact = investors.investor_type == IMPACT_INVESTOR
@@ -1731,13 +1703,17 @@ class DisclosureMarket(CrossSectionMarket):
     def _record_attributes(self, day: int) -> None:
         investors = self.investors
         impact = investors.investor_type == IMPACT_INVESTOR
-        wealth = investors.wealth(self.prices)
+        if self._last_recorded_wealth_day == day and self._last_recorded_wealth is not None:
+            wealth = self._last_recorded_wealth
+        else:
+            wealth = investors.wealth(self.prices)
         self.true_history[day] = self.attributes.goodness
         self.inflation_history[day] = self.attributes.inflation
         if self.anchor_history is not None:
             self.anchor_history[day] = self.attributes.anchor
         self.impact_share[day] = float(impact.mean())
-        self.impact_wealth_share[day] = float(wealth[impact].sum() / wealth.sum())
+        total_wealth = float(wealth.sum())
+        self.impact_wealth_share[day] = float(wealth[impact].sum() / total_wealth) if total_wealth > 0.0 else 0.0
 
     def run(self) -> DisclosureResult:
         market = super().run()

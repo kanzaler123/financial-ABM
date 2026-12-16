@@ -10,7 +10,7 @@ import re
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import replace
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import numpy as np
@@ -80,9 +80,13 @@ def freeze_spec(path: str | Path) -> dict:
         if comparison.get("primary_metric", analysis["primary_metric"]) not in analysis["metrics"]:
             raise ValueError("comparison primary_metric must appear in metrics")
     identity = run_identity(base_config, domain, PolicySchedule.constant(domain))
+    try:
+        scipy_ver: str | None = version("scipy")
+    except PackageNotFoundError:
+        scipy_ver = None
     payload = {"schema_version": 1, "spec": spec, "raw_domain": raw_domain, "scenarios": scenarios,
                "source_hashes": identity["source_hashes"], "python_version": identity["python_version"],
-               "numpy_version": identity["numpy_version"], "scipy_version": version("scipy")}
+               "numpy_version": identity["numpy_version"], "scipy_version": scipy_ver}
     return {**payload, "experiment_id": hashlib.sha256(canonical_json_bytes(payload)).hexdigest()}
 
 

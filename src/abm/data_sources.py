@@ -30,6 +30,8 @@ class DataSourceError(ValueError):
 
 
 def _fetch(url: str, *, user_agent: str = "auditable-market-abm/0.1") -> bytes:
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise DataSourceError("public-data URL must use http or https")
     request = urllib.request.Request(url, headers={"User-Agent": user_agent})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:

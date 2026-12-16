@@ -22,15 +22,11 @@ GOLD = "#C9941A"
 ORANGE = "#D97706"
 PINK = "#B65378"
 OLIVE = "#788542"
-STRATEGY_COLORS = {
-    "value": BLUE,
-    "trend": GOLD,
-    "noise": PINK,
-}
-STRATEGY_HATCHES = {
-    "value": "",
-    "trend": "//",
-    "noise": "..",
+STRATEGY_COLORS = {"value": BLUE, "trend": GOLD, "noise": PINK}
+STRATEGY_HATCHES = {"value": "", "trend": "//", "noise": ".."}
+_MICROSTRUCTURE_KEYS = {
+    "execution_prices", "spreads", "depths", "order_flow_imbalance",
+    "order_flow_surprise", "permanent_impacts", "transient_impacts",
 }
 
 
@@ -38,406 +34,216 @@ def _load_json(path: Path) -> object:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _load_arrays(run_path: Path, keys: Sequence[str], cached: dict[str, np.ndarray] | None) -> tuple[np.ndarray, ...]:
+    if cached is not None:
+        return tuple(cached[k] for k in keys)
+    with np.load(run_path / "state_arrays.npz") as arrays:
+        return tuple(arrays[k] for k in keys)
+
+
 def _apply_style() -> None:
-    plt.rcParams.update(
-        {
-            "figure.facecolor": "white",
-            "axes.facecolor": "white",
-            "axes.edgecolor": GRID,
-            "axes.labelcolor": INK,
-            "axes.titlecolor": INK,
-            "axes.titlesize": 12,
-            "axes.titleweight": "bold",
-            "font.family": "DejaVu Sans",
-            "font.size": 9,
-            "xtick.color": MUTED,
-            "ytick.color": MUTED,
-            "grid.color": GRID,
-            "grid.linewidth": 0.8,
-            "legend.frameon": False,
-            "savefig.facecolor": "white",
-        }
-    )
+    plt.rcParams.update({
+        "figure.facecolor": "white", "axes.facecolor": "white", "axes.edgecolor": GRID,
+        "axes.labelcolor": INK, "axes.titlecolor": INK, "axes.titlesize": 12,
+        "axes.titleweight": "bold", "font.family": "DejaVu Sans", "font.size": 9,
+        "xtick.color": MUTED, "ytick.color": MUTED, "grid.color": GRID, "grid.linewidth": 0.8,
+        "legend.frameon": False, "savefig.facecolor": "white",
+    })
 
 
-def _finish_axis(axis: plt.Axes) -> None:
+def _finish_axis(
+    axis: plt.Axes,
+    *,
+    title: str | None = None,
+    xlabel: str | None = None,
+    ylabel: str | None = None,
+    legend_loc: str | None = None,
+    legend_ncols: int = 1,
+) -> None:
+    if title is not None:
+        axis.set_title(title)
+    if xlabel is not None:
+        axis.set_xlabel(xlabel)
+    if ylabel is not None:
+        axis.set_ylabel(ylabel)
+    if legend_loc is not None:
+        axis.legend(loc=legend_loc, ncols=legend_ncols)
     axis.grid(axis="y", alpha=0.8)
     axis.spines["top"].set_visible(False)
     axis.spines["right"].set_visible(False)
 
 
+def _setup_figure(
+    rows: int, cols: int, figsize: tuple[float, float], title: str,
+    *, subtitle: str | None = None, adjust: dict[str, float] | None = None, title_y: float = 0.97,
+) -> tuple[plt.Figure, np.ndarray]:
+    _apply_style()
+    figure, axes = plt.subplots(rows, cols, figsize=figsize)
+    if adjust:
+        figure.subplots_adjust(**adjust)
+    figure.suptitle(title, x=0.025, y=title_y, ha="left", fontsize=18, fontweight="bold", color=INK)
+    if subtitle:
+        figure.text(0.025, 0.925, subtitle, ha="left", va="top", color=MUTED, fontsize=10)
+    return figure, axes
+
+
 def _save_figure(figure: plt.Figure, base_path: Path) -> tuple[Path, Path]:
-    png_path = base_path.with_suffix(".png")
-    svg_path = base_path.with_suffix(".svg")
+    png_path, svg_path = base_path.with_suffix(".png"), base_path.with_suffix(".svg")
     figure.savefig(png_path, dpi=180, bbox_inches="tight")
     figure.savefig(svg_path, bbox_inches="tight")
     plt.close(figure)
     return png_path, svg_path
 
 
-def plot_stage1_overview(run_dir: str | Path) -> tuple[Path, Path]:
+def plot_stage1_overview(
+    run_dir: str | Path,
+    *,
+    _arrays: dict[str, np.ndarray] | None = None,
+    _learning_audits: list[object] | None = None,
+) -> tuple[Path, Path]:
     """Plot market path, activity, strategy composition, and invariants."""
     run_path = Path(run_dir)
     config = _load_json(run_path / "config.json")
     if not isinstance(config, dict):
         raise TypeError("config.json must contain an object")
-    with np.load(run_path / "state_arrays.npz") as arrays:
-        prices = arrays["prices"]
-        fundamentals = arrays["fundamentals"]
-        volumes = arrays["volumes"]
-        total_cash = arrays["total_cash"]
-        total_shares = arrays["total_shares"]
-        counts = arrays["strategy_counts"]
-
+    prices, fundamentals, volumes, total_cash, total_shares, counts = _load_arrays(
+        run_path, ("prices", "fundamentals", "volumes", "total_cash", "total_shares", "strategy_counts"), _arrays
+    )
     days = np.arange(prices.size)
     trade_days = np.arange(1, prices.size)
     composition = counts / counts.sum(axis=1, keepdims=True)
-    cash_relative_error = np.maximum(
-        np.abs(total_cash - total_cash[0]) / total_cash[0], 1e-18
-    )
-    share_relative_error = np.maximum(
-        np.abs(total_shares - total_shares[0]) / total_shares[0], 1e-18
+    cash_err = np.maximum(np.abs(total_cash - total_cash[0]) / total_cash[0], 1e-18)
+    share_err = np.maximum(np.abs(total_shares - total_shares[0]) / total_shares[0], 1e-18)
+
+    figure, axes = _setup_figure(
+        2, 2, (14, 9), "Stage 1 Artificial Market — Simulation Overview",
+        subtitle=f"{config['population_size']:,} traders · {config['trading_days']} daily steps · seed {config['seed']}",
+        adjust={"left": 0.075, "right": 0.98, "bottom": 0.07, "top": 0.86, "hspace": 0.34, "wspace": 0.16},
     )
 
-    _apply_style()
-    figure, axes = plt.subplots(2, 2, figsize=(14, 9))
-    figure.subplots_adjust(
-        left=0.075,
-        right=0.98,
-        bottom=0.07,
-        top=0.86,
-        hspace=0.34,
-        wspace=0.16,
-    )
-    figure.suptitle(
-        "Stage 1 Artificial Market — Simulation Overview",
-        x=0.025,
-        y=0.97,
-        ha="left",
-        fontsize=18,
-        fontweight="bold",
-        color=INK,
-    )
-    figure.text(
-        0.025,
-        0.925,
-        f"{config['population_size']:,} traders · {config['trading_days']} daily steps · seed {config['seed']}",
-        ha="left",
-        va="top",
-        color=MUTED,
-        fontsize=10,
-    )
+    price_ax = axes[0, 0]
+    price_ax.plot(days, prices, color=BLUE, linewidth=2.2, label="Market price")
+    price_ax.plot(days, fundamentals, color=GOLD, linewidth=1.8, linestyle="--", label="Fundamental value")
+    for ann in config["announcements"]:
+        day = int(ann["day"])
+        price_ax.axvline(day, color=MUTED, linewidth=0.8, linestyle=":")
+        price_ax.annotate(f"{float(ann['fundamental_delta']):+g}", xy=(day, fundamentals[day]),
+                          xytext=(0, 8), textcoords="offset points", ha="center", color=MUTED, fontsize=8)
+    _finish_axis(price_ax, title="Market price and fundamental value", xlabel="Trading day", ylabel="Price level",
+                 legend_loc="upper left", legend_ncols=2)
 
-    price_axis = axes[0, 0]
-    price_axis.plot(days, prices, color=BLUE, linewidth=2.2, label="Market price")
-    price_axis.plot(
-        days,
-        fundamentals,
-        color=GOLD,
-        linewidth=1.8,
-        linestyle="--",
-        label="Fundamental value",
-    )
-    for announcement in config["announcements"]:
-        day = int(announcement["day"])
-        price_axis.axvline(day, color=MUTED, linewidth=0.8, linestyle=":")
-        price_axis.annotate(
-            f"{float(announcement['fundamental_delta']):+g}",
-            xy=(day, fundamentals[day]),
-            xytext=(0, 8),
-            textcoords="offset points",
-            ha="center",
-            color=MUTED,
-            fontsize=8,
-        )
-    price_axis.set_title("Market price and fundamental value")
-    price_axis.set_xlabel("Trading day")
-    price_axis.set_ylabel("Price level")
-    price_axis.legend(loc="upper left", ncols=2)
-    _finish_axis(price_axis)
+    vol_ax = axes[0, 1]
+    if trade_days.size <= 60:
+        vol_ax.bar(trade_days, volumes, width=1.0, color=ORANGE, edgecolor="#9A5504", linewidth=0.2)
+    else:
+        vol_ax.fill_between(trade_days, 0.0, volumes, step="mid", color=ORANGE, edgecolor="#9A5504", linewidth=0.25)
+    vol_ax.axhline(float(volumes.mean()), color=INK, linestyle="--", linewidth=1.2, label=f"Mean {volumes.mean():.1f}")
+    _finish_axis(vol_ax, title="Executed trading volume", xlabel="Trading day", ylabel="Shares per day", legend_loc="upper right")
 
-    volume_axis = axes[0, 1]
-    volume_axis.bar(
-        trade_days,
-        volumes,
-        width=1.0,
-        color=ORANGE,
-        edgecolor="#9A5504",
-        linewidth=0.2,
-    )
-    volume_axis.axhline(
-        float(volumes.mean()),
-        color=INK,
-        linestyle="--",
-        linewidth=1.2,
-        label=f"Mean {volumes.mean():.1f}",
-    )
-    volume_axis.set_title("Executed trading volume")
-    volume_axis.set_xlabel("Trading day")
-    volume_axis.set_ylabel("Shares per day")
-    volume_axis.legend(loc="upper right")
-    _finish_axis(volume_axis)
-
-    strategy_axis = axes[1, 0]
-    strategy_axis.stackplot(
-        days,
-        composition[:, 0],
-        composition[:, 1],
-        composition[:, 2],
+    strat_ax = axes[1, 0]
+    strat_ax.stackplot(
+        days, composition[:, 0], composition[:, 1], composition[:, 2],
         labels=("Value", "Trend", "Noise"),
-        colors=(
-            STRATEGY_COLORS["value"],
-            STRATEGY_COLORS["trend"],
-            STRATEGY_COLORS["noise"],
-        ),
-        alpha=0.88,
-        linewidth=0.6,
-        edgecolor="white",
+        colors=(STRATEGY_COLORS["value"], STRATEGY_COLORS["trend"], STRATEGY_COLORS["noise"]),
+        alpha=0.88, linewidth=0.6, edgecolor="white",
     )
-    for audit in _load_json(run_path / "learning_audit.json"):
-        strategy_axis.axvline(
-            int(audit["day"]), color=INK, linestyle=":", linewidth=0.8, alpha=0.7
-        )
-    strategy_axis.set_title(
-        "Strategy composition"
-        + (
-            " after Logit updates"
-            if bool(config.get("learning_enabled", False))
-            else " (fixed population)"
-        )
+    for audit in (_load_json(run_path / "learning_audit.json") if _learning_audits is None else _learning_audits):
+        strat_ax.axvline(int(audit["day"]), color=INK, linestyle=":", linewidth=0.8, alpha=0.7)
+    strat_ax.set_ylim(0, 1)
+    strat_ax.yaxis.set_major_formatter(PercentFormatter(1.0))
+    _finish_axis(
+        strat_ax,
+        title="Strategy composition" + (" after Logit updates" if bool(config.get("learning_enabled", False)) else " (fixed population)"),
+        xlabel="Trading day", ylabel="Share of traders", legend_loc="upper left", legend_ncols=3,
     )
-    strategy_axis.set_xlabel("Trading day")
-    strategy_axis.set_ylabel("Share of traders")
-    strategy_axis.set_ylim(0, 1)
-    strategy_axis.yaxis.set_major_formatter(PercentFormatter(1.0))
-    strategy_axis.legend(loc="upper left", ncols=3)
-    _finish_axis(strategy_axis)
 
-    invariant_axis = axes[1, 1]
-    invariant_axis.plot(
-        days,
-        cash_relative_error,
-        color=OLIVE,
-        linewidth=1.7,
-        label="Cash relative error",
-    )
-    invariant_axis.plot(
-        days,
-        share_relative_error,
-        color=BLUE,
-        linewidth=1.5,
-        linestyle="--",
-        label="Share relative error",
-    )
-    invariant_axis.set_yscale("log")
-    invariant_axis.set_title("Accounting conservation error")
-    invariant_axis.set_xlabel("Trading day")
-    invariant_axis.set_ylabel("Absolute relative error (log scale)")
-    invariant_axis.legend(loc="upper left")
-    _finish_axis(invariant_axis)
-
+    inv_ax = axes[1, 1]
+    inv_ax.plot(days, cash_err, color=OLIVE, linewidth=1.7, label="Cash relative error")
+    inv_ax.plot(days, share_err, color=BLUE, linewidth=1.5, linestyle="--", label="Share relative error")
+    inv_ax.set_yscale("log")
+    _finish_axis(inv_ax, title="Accounting conservation error", xlabel="Trading day",
+                 ylabel="Absolute relative error (log scale)", legend_loc="upper left")
     return _save_figure(figure, run_path / "stage1_overview")
 
 
-def plot_learning_diagnostics(run_dir: str | Path) -> tuple[Path, Path]:
+def plot_learning_diagnostics(
+    run_dir: str | Path, *, _learning_audits: list[object] | None = None,
+) -> tuple[Path, Path]:
     """Plot strategy fitness and the resulting Logit probabilities."""
     run_path = Path(run_dir)
-    audits = _load_json(run_path / "learning_audit.json")
+    audits = _load_json(run_path / "learning_audit.json") if _learning_audits is None else _learning_audits
     if not isinstance(audits, list) or not audits:
         raise ValueError("learning_audit.json contains no learning updates")
-    update_days = np.array([int(audit["day"]) for audit in audits])
-    strategy_names = ("value", "trend", "noise")
-    fitness = {
-        name: np.array(
-            [
-                float(value) if value is not None else np.nan
-                for audit in audits
-                for value in [audit["mean_fitness_by_strategy"][name]]
-            ]
-        )
-        for name in strategy_names
-    }
-    probabilities = {
-        name: np.array(
-            [float(audit["choice_probabilities"][name]) for audit in audits]
-        )
-        for name in strategy_names
-    }
+    update_days = np.array([int(a["day"]) for a in audits])
+    names = ("value", "trend", "noise")
+    fitness = {n: np.array([float(a["mean_fitness_by_strategy"][n]) if a["mean_fitness_by_strategy"][n] is not None else np.nan for a in audits]) for n in names}
+    probs = {n: np.array([float(a["choice_probabilities"][n]) for a in audits]) for n in names}
 
-    _apply_style()
-    figure, axes = plt.subplots(2, 1, figsize=(12, 9))
-    figure.subplots_adjust(
-        left=0.08,
-        right=0.98,
-        bottom=0.07,
-        top=0.85,
-        hspace=0.36,
+    figure, axes = _setup_figure(
+        2, 1, (12, 9), "Stage 1 Logit Imitation — Learning Diagnostics",
+        subtitle="Mean strategy fitness drives the probability used to redraw trader strategies every 60 days.",
+        adjust={"left": 0.08, "right": 0.98, "bottom": 0.07, "top": 0.85, "hspace": 0.36},
     )
-    figure.suptitle(
-        "Stage 1 Logit Imitation — Learning Diagnostics",
-        x=0.025,
-        y=0.97,
-        ha="left",
-        fontsize=18,
-        fontweight="bold",
-        color=INK,
-    )
-    figure.text(
-        0.025,
-        0.925,
-        "Mean strategy fitness drives the probability used to redraw trader strategies every 60 days.",
-        ha="left",
-        va="top",
-        color=MUTED,
-        fontsize=10,
-    )
-
     positions = np.arange(update_days.size)
-    width = 0.24
-    fitness_axis = axes[0]
-    for index, name in enumerate(strategy_names):
-        fitness_axis.bar(
-            positions + (index - 1) * width,
-            fitness[name],
-            width,
-            label=name.title(),
-            color=STRATEGY_COLORS[name],
-            edgecolor=INK,
-            linewidth=0.5,
-            hatch=STRATEGY_HATCHES[name],
-        )
-    fitness_axis.axhline(0, color=INK, linewidth=1)
-    fitness_axis.set_title("Mean fitness by strategy at each update")
-    fitness_axis.set_ylabel("Fitness per trading day")
-    fitness_axis.set_xticks(positions, [f"Day {day}" for day in update_days])
-    fitness_axis.legend(loc="lower left", ncols=3)
-    _finish_axis(fitness_axis)
+    tick_labels = [f"Day {day}" for day in update_days]
 
-    probability_axis = axes[1]
+    fit_ax = axes[0]
+    for index, name in enumerate(names):
+        fit_ax.bar(positions + (index - 1) * 0.24, fitness[name], 0.24, label=name.title(),
+                   color=STRATEGY_COLORS[name], edgecolor=INK, linewidth=0.5, hatch=STRATEGY_HATCHES[name])
+    fit_ax.axhline(0, color=INK, linewidth=1)
+    fit_ax.set_xticks(positions, tick_labels)
+    _finish_axis(fit_ax, title="Mean fitness by strategy at each update", ylabel="Fitness per trading day",
+                 legend_loc="lower left", legend_ncols=3)
+
+    prob_ax = axes[1]
     bottom = np.zeros(update_days.size)
-    for name in strategy_names:
-        probability_axis.bar(
-            positions,
-            probabilities[name],
-            bottom=bottom,
-            width=0.62,
-            label=name.title(),
-            color=STRATEGY_COLORS[name],
-            edgecolor="white",
-            linewidth=0.8,
-            hatch=STRATEGY_HATCHES[name],
-        )
-        bottom += probabilities[name]
-    probability_axis.set_title("Logit strategy-choice probability")
-    probability_axis.set_ylabel("Probability")
-    probability_axis.set_xticks(positions, [f"Day {day}" for day in update_days])
-    probability_axis.set_ylim(0, 1)
-    probability_axis.yaxis.set_major_formatter(PercentFormatter(1.0))
-    probability_axis.legend(loc="upper center", ncols=3)
-    _finish_axis(probability_axis)
-
+    for name in names:
+        prob_ax.bar(positions, probs[name], bottom=bottom, width=0.62, label=name.title(),
+                    color=STRATEGY_COLORS[name], edgecolor="white", linewidth=0.8, hatch=STRATEGY_HATCHES[name])
+        bottom += probs[name]
+    prob_ax.set_xticks(positions, tick_labels)
+    prob_ax.set_ylim(0, 1)
+    prob_ax.yaxis.set_major_formatter(PercentFormatter(1.0))
+    _finish_axis(prob_ax, title="Logit strategy-choice probability", ylabel="Probability",
+                 legend_loc="upper center", legend_ncols=3)
     return _save_figure(figure, run_path / "stage1_learning")
 
 
 def plot_microstructure_diagnostics(
-    run_dir: str | Path,
+    run_dir: str | Path, *, _arrays: dict[str, np.ndarray] | None = None,
 ) -> tuple[Path, Path]:
     """Plot persisted quote, depth, order-flow, and impact diagnostics."""
     run_path = Path(run_dir)
-    with np.load(run_path / "state_arrays.npz") as arrays:
-        prices = arrays["prices"]
-        execution_prices = arrays["execution_prices"]
-        spreads = arrays["spreads"]
-        depths = arrays["depths"]
-        order_flow = arrays["order_flow_imbalance"]
-        order_flow_surprise = arrays["order_flow_surprise"]
-        permanent_impacts = arrays["permanent_impacts"]
-        transient_impacts = arrays["transient_impacts"]
-
+    prices, exec_p, spreads, depths, ofi, ofi_surp, perm, trans = _load_arrays(
+        run_path,
+        ("prices", "execution_prices", "spreads", "depths", "order_flow_imbalance",
+         "order_flow_surprise", "permanent_impacts", "transient_impacts"),
+        _arrays,
+    )
     days = np.arange(1, prices.size)
-    spread_bps = spreads / prices[1:] * 1e4
-    _apply_style()
-    figure, axes = plt.subplots(2, 2, figsize=(14, 9))
-    figure.suptitle(
-        "Stage 1 Quasi-Order-Book — Microstructure Diagnostics",
-        x=0.025,
-        y=0.98,
-        ha="left",
-        fontsize=18,
-        fontweight="bold",
-        color=INK,
-    )
+    figure, axes = _setup_figure(2, 2, (14, 9), "Stage 1 Quasi-Order-Book — Microstructure Diagnostics", title_y=0.98)
 
-    quote_axis = axes[0, 0]
-    quote_axis.plot(days, prices[1:], color=BLUE, linewidth=1.8, label="Mid")
-    quote_axis.plot(
-        days,
-        execution_prices,
-        color=ORANGE,
-        linewidth=0.8,
-        alpha=0.8,
-        label="Execution",
-    )
-    quote_axis.set_title("Mid and execution price")
-    quote_axis.set_xlabel("Trading day")
-    quote_axis.set_ylabel("Price")
-    quote_axis.legend(loc="upper left")
-    _finish_axis(quote_axis)
+    axes[0, 0].plot(days, prices[1:], color=BLUE, linewidth=1.8, label="Mid")
+    axes[0, 0].plot(days, exec_p, color=ORANGE, linewidth=0.8, alpha=0.8, label="Execution")
+    _finish_axis(axes[0, 0], title="Mid and execution price", xlabel="Trading day", ylabel="Price", legend_loc="upper left")
 
-    liquidity_axis = axes[0, 1]
-    liquidity_axis.plot(days, spread_bps, color=PINK, linewidth=1.2)
-    liquidity_axis.set_title("Bid-ask spread")
-    liquidity_axis.set_xlabel("Trading day")
-    liquidity_axis.set_ylabel("Basis points")
-    depth_axis = liquidity_axis.twinx()
-    depth_axis.plot(days, depths, color=OLIVE, linewidth=1.0, alpha=0.7)
-    depth_axis.set_ylabel("Quoted depth", color=OLIVE)
-    _finish_axis(liquidity_axis)
+    liq_ax = axes[0, 1]
+    liq_ax.plot(days, spreads / prices[1:] * 1e4, color=PINK, linewidth=1.2)
+    depth_ax = liq_ax.twinx()
+    depth_ax.plot(days, depths, color=OLIVE, linewidth=1.0, alpha=0.7)
+    depth_ax.set_ylabel("Quoted depth", color=OLIVE)
+    _finish_axis(liq_ax, title="Bid-ask spread", xlabel="Trading day", ylabel="Basis points")
 
-    flow_axis = axes[1, 0]
-    flow_axis.plot(
-        days,
-        order_flow,
-        color=BLUE,
-        linewidth=1.0,
-        label="OFI",
-    )
-    flow_axis.plot(
-        days,
-        order_flow_surprise,
-        color=GOLD,
-        linewidth=0.9,
-        alpha=0.8,
-        label="Unexpected OFI",
-    )
-    flow_axis.axhline(0.0, color=MUTED, linewidth=0.8)
-    flow_axis.set_title("Order-flow imbalance")
-    flow_axis.set_xlabel("Trading day")
-    flow_axis.set_ylabel("Normalized imbalance")
-    flow_axis.legend(loc="upper left")
-    _finish_axis(flow_axis)
+    axes[1, 0].plot(days, ofi, color=BLUE, linewidth=1.0, label="OFI")
+    axes[1, 0].plot(days, ofi_surp, color=GOLD, linewidth=0.9, alpha=0.8, label="Unexpected OFI")
+    axes[1, 0].axhline(0.0, color=MUTED, linewidth=0.8)
+    _finish_axis(axes[1, 0], title="Order-flow imbalance", xlabel="Trading day", ylabel="Normalized imbalance", legend_loc="upper left")
 
-    impact_axis = axes[1, 1]
-    impact_axis.plot(
-        days,
-        permanent_impacts,
-        color=BLUE,
-        linewidth=1.0,
-        label="Permanent impact",
-    )
-    impact_axis.plot(
-        days,
-        transient_impacts,
-        color=ORANGE,
-        linewidth=1.0,
-        label="Transient state",
-    )
-    impact_axis.axhline(0.0, color=MUTED, linewidth=0.8)
-    impact_axis.set_title("Price-impact decomposition")
-    impact_axis.set_xlabel("Trading day")
-    impact_axis.set_ylabel("Log-price impact")
-    impact_axis.legend(loc="upper left")
-    _finish_axis(impact_axis)
+    axes[1, 1].plot(days, perm, color=BLUE, linewidth=1.0, label="Permanent impact")
+    axes[1, 1].plot(days, trans, color=ORANGE, linewidth=1.0, label="Transient state")
+    axes[1, 1].axhline(0.0, color=MUTED, linewidth=0.8)
+    _finish_axis(axes[1, 1], title="Price-impact decomposition", xlabel="Trading day", ylabel="Log-price impact", legend_loc="upper left")
 
     figure.tight_layout(rect=(0, 0, 1, 0.95))
     return _save_figure(figure, run_path / "stage1_microstructure")
@@ -445,40 +251,19 @@ def plot_microstructure_diagnostics(
 
 def create_stage1_visualizations(run_dir: str | Path) -> tuple[Path, ...]:
     run_path = Path(run_dir)
-    overview = plot_stage1_overview(run_path)
-    required_microstructure_arrays = {
-        "execution_prices",
-        "spreads",
-        "depths",
-        "order_flow_imbalance",
-        "order_flow_surprise",
-        "permanent_impacts",
-        "transient_impacts",
-    }
     with np.load(run_path / "state_arrays.npz") as arrays:
-        has_microstructure = required_microstructure_arrays.issubset(
-            arrays.files
-        )
-    microstructure = (
-        plot_microstructure_diagnostics(run_path)
-        if has_microstructure
-        else ()
-    )
+        loaded = {key: arrays[key] for key in arrays.files}
     audits = _load_json(run_path / "learning_audit.json")
-    if isinstance(audits, list) and audits:
-        learning = plot_learning_diagnostics(run_path)
-        return (*overview, *microstructure, *learning)
-    return (*overview, *microstructure)
+    audits_list = audits if isinstance(audits, list) else []
+    overview = plot_stage1_overview(run_path, _arrays=loaded, _learning_audits=audits_list)
+    micro = plot_microstructure_diagnostics(run_path, _arrays=loaded) if _MICROSTRUCTURE_KEYS.issubset(loaded) else ()
+    learning = plot_learning_diagnostics(run_path, _learning_audits=audits_list) if audits_list else ()
+    return (*overview, *micro, *learning)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--run-dir",
-        type=Path,
-        required=True,
-        help="completed Stage 1 output directory",
-    )
+    parser.add_argument("--run-dir", type=Path, required=True, help="completed Stage 1 output directory")
     return parser
 
 

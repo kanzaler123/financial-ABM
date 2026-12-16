@@ -66,6 +66,17 @@ class ActiveRun:
     dropped_frames: int = 0
     error: str | None = None
     _refresh_lock: Any = field(default_factory=threading.Lock, repr=False)
+    _channels_closed: bool = field(default=False, repr=False)
+
+    def _close_channels(self) -> None:
+        if self._channels_closed:
+            return
+        self._channels_closed = True
+        for channel in (self.telemetry_queue, self.command_queue, self.completion_queue, self.status_queue):
+            try:
+                channel.close()
+            except (OSError, ValueError):
+                pass
 
     def refresh(self) -> None:
         with self._refresh_lock:
@@ -104,6 +115,9 @@ class ActiveRun:
         ):
             self.state = "failed"
             self.error = f"worker exited without completion (exit code {self.process.exitcode})"
+        if self.state in ("completed", "failed") and not self.process.is_alive():
+            self.process.join(timeout=0.0)
+            self._close_channels()
 
     def _apply(self, update: Mapping[str, Any]) -> None:
         if self.state in ("completed", "failed") and update.get("state") not in ("completed", "failed"):
@@ -512,7 +526,8 @@ def create_app(
                 if completion_state is not None:
                     if batch:
                         continue
-                    yield f"event: complete\ndata: {{\"state\":\"{completion_state}\"}}\n\n"
+                    done_data = json.dumps({"state": completion_state}, separators=(",", ":"))
+                    yield f"event: complete\ndata: {done_data}\n\n"
                     break
                 state = await asyncio.to_thread(final_state)
                 if state is not None:
@@ -616,7 +631,10 @@ def create_app(
         path = (report_root / name / "mechanism_report.json").resolve()
         if report_root not in path.parents or not path.is_file():
             raise HTTPException(status.HTTP_404_NOT_FOUND)
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "malformed report JSON") from exc
 
     @app.get("/api/runs/{name}/artifacts/{artifact_key}")
     def artifact(
@@ -628,19 +646,25 @@ def create_app(
         filename = ARTIFACTS.get(artifact_key)
         if filename is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND)
-        active = registry.get(name)
+        try:
+            active = registry.get(name)
+            run_dir = registry.path_for(name)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND) from exc
         if active is not None:
             active.refresh()
             if active.state not in ("completed", "failed"):
                 raise HTTPException(status.HTTP_409_CONFLICT, "run is still active")
             active.process.join(timeout=1.0)
-        path = registry.path_for(name) / filename
+        path = run_dir / filename
         if not path.is_file():
             raise HTTPException(status.HTTP_404_NOT_FOUND)
         return FileResponse(path, filename=filename)
 
     if static_root.is_dir():
-        app.mount("/assets", StaticFiles(directory=static_root / "assets"), name="assets")
+        assets_root = static_root / "assets"
+        if assets_root.is_dir():
+            app.mount("/assets", StaticFiles(directory=assets_root), name="assets")
 
         @app.get("/{path:path}", include_in_schema=False)
         def frontend(path: str) -> FileResponse:

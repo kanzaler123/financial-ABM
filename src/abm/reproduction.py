@@ -115,6 +115,10 @@ def record_run_failure(harness, config, output_dir: str | Path, error: Exception
     if not archived_events.exists():
         if journal is not None and Path(journal).is_file():
             shutil.copyfile(journal, archived_events)
+            try:
+                Path(journal).unlink()
+            except OSError:
+                pass
         else:
             with archived_events.open("w", encoding="utf-8") as stream:
                 for event in telemetry_events:

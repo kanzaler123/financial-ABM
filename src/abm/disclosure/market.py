@@ -55,8 +55,11 @@ class CrossSectionBook:
         a short market maker (positive gap) raises quotes to win shares back.
         """
         cfg = self.config
+        vol_ratio = np.sqrt(
+            np.divide(self.variance, self.reference_variance, out=np.ones_like(self.variance), where=self.reference_variance > 0.0)
+        )
         stress = np.clip(
-            np.sqrt(self.variance / self.reference_variance) - cfg.liquidity_stress_threshold,
+            vol_ratio - cfg.liquidity_stress_threshold,
             0.0,
             1.0,
         )

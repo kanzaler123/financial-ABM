@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import numpy as np
 from numpy.typing import NDArray
@@ -182,6 +183,7 @@ class TraderPopulation:
         tolerance: float = 1e-9,
         allow_short: bool = False,
         price: float | None = None,
+        wealth: FloatArray | None = None,
     ) -> None:
         if not (
             self.cash.shape
@@ -190,18 +192,24 @@ class TraderPopulation:
             == self.risk_aversion.shape
         ):
             raise RuntimeError("population arrays must have identical shapes")
-        if not np.all(np.isfinite(self.cash)) or not np.all(
-            np.isfinite(self.positions)
+        if (not math.isfinite(float(self.cash.sum())) and not np.all(np.isfinite(self.cash))) or (
+            not math.isfinite(float(self.positions.sum())) and not np.all(np.isfinite(self.positions))
         ):
             raise RuntimeError("population contains non-finite cash or positions")
-        if float(self.cash.min()) < -tolerance:
+        if self.cash.size and float(self.cash.min()) < -tolerance:
             raise RuntimeError("population contains negative cash")
-        if not allow_short and float(self.positions.min()) < -tolerance:
+        if not allow_short and self.positions.size and float(self.positions.min()) < -tolerance:
             raise RuntimeError("population contains illegal short positions")
-        if price is not None and float(self.wealth(price).min()) < -tolerance:
-            raise RuntimeError("population contains negative marked-to-market wealth")
-        if not np.all(np.isin(self.strategies, STRATEGY_CODES)):
-            raise RuntimeError("population contains an unknown strategy code")
+        if price is not None:
+            mtm = self.wealth(price) if wealth is None else wealth
+            if mtm.size and float(mtm.min()) < -tolerance:
+                raise RuntimeError("population contains negative marked-to-market wealth")
+        if self.strategies.size:
+            if np.issubdtype(self.strategies.dtype, np.integer):
+                if int(self.strategies.min()) < VALUE_STRATEGY or int(self.strategies.max()) > NOISE_STRATEGY:
+                    raise RuntimeError("population contains an unknown strategy code")
+            elif not np.all(np.isin(self.strategies, STRATEGY_CODES)):
+                raise RuntimeError("population contains an unknown strategy code")
         optional_arrays = (
             self.subjective_values,
             self.information_response_multipliers,

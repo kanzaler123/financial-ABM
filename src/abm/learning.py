@@ -66,14 +66,14 @@ class PerformanceWindow:
         wealth_after: FloatArray,
         transaction_costs: FloatArray,
     ) -> None:
-        denominator = np.where(wealth_before > 1e-12, wealth_before, 1.0)
-        gross_return = (
-            wealth_after + transaction_costs - wealth_before
-        ) / denominator
-        cost_rate = transaction_costs / denominator
+        if wealth_before.size and float(wealth_before.min()) > 1e-12:
+            denominator = wealth_before
+        else:
+            denominator = np.where(wealth_before > 1e-12, wealth_before, 1.0)
+        gross_return = (wealth_after + transaction_costs - wealth_before) / denominator
         self.gross_return_sum += gross_return
         self.gross_return_square_sum += gross_return * gross_return
-        self.cost_rate_sum += cost_rate
+        self.cost_rate_sum += transaction_costs / denominator
         self.observations += 1
 
     def fitness(self, risk_aversion: FloatArray, risk_penalty: float) -> FloatArray:

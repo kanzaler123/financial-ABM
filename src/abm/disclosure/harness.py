@@ -74,10 +74,23 @@ def _cap_buys_to_cash(orders: FloatArray, cash: FloatArray, prices: FloatArray, 
     sells = np.minimum(orders, 0.0)
     buy_cost = (buys @ prices) * (1 + cost)
     available = cash - (sells @ prices) * (1 - cost)
-    scale = np.ones_like(cash)
     short = (buy_cost > available) & (buy_cost > 0)
+    if not np.any(short):
+        return sells + buys
+    scale = np.ones_like(cash)
     scale[short] = np.maximum(available[short], 0.0) / buy_cost[short]
     return sells + buys * scale[:, None]
+
+
+def _cap_buys_to_cash_1d(orders: FloatArray, cash: float, prices: FloatArray, cost: float) -> FloatArray:
+    """1D specialization of ``_cap_buys_to_cash`` for the single noise account."""
+    buys = np.maximum(orders, 0.0)
+    sells = np.minimum(orders, 0.0)
+    buy_cost = float(buys @ prices) * (1 + cost)
+    available = cash - float(sells @ prices) * (1 - cost)
+    if buy_cost > available and buy_cost > 0.0:
+        return sells + buys * (max(available, 0.0) / buy_cost)
+    return sells + buys
 
 
 class CrossSectionMarket:
@@ -119,6 +132,8 @@ class CrossSectionMarket:
         self.price_cap_hits = np.zeros(days + 1, dtype=np.int64)
         self.total_cash = np.empty(days + 1)
         self.maximum_share_error = np.zeros(days + 1)
+        self._last_recorded_wealth_day: int = -1
+        self._last_recorded_wealth: FloatArray | None = None
         self._record(0)
         self._check_conservation(0)
         self.next_day_index = 0
@@ -129,9 +144,12 @@ class CrossSectionMarket:
     def _record(self, day: int) -> None:
         holdings_value = self.investors.holdings @ self.prices
         wealth = self.investors.cash + holdings_value
+        self._last_recorded_wealth_day = day
+        self._last_recorded_wealth = wealth
         self.price_path[day] = self.prices
         self.value_path[day] = self.firms.intrinsic_value
-        self.equity_share[day] = float(holdings_value.sum() / wealth.sum())
+        total_wealth = float(wealth.sum())
+        self.equity_share[day] = float(holdings_value.sum() / total_wealth) if total_wealth > 0.0 else 0.0
         self.mean_depth_fraction[day] = float(self.book.depth_fraction.mean())
         self.total_cash[day] = self._total_cash()
 
@@ -180,14 +198,17 @@ class CrossSectionMarket:
         )
         demand = np.sqrt(rho) * self.noise_common + np.sqrt(1 - rho) * self.noise_idiosyncratic
         if cfg.noise_volatility_exponent:
-            ratio = np.minimum(np.sqrt(self.book.variance / self.book.reference_variance), 4.0)
+            var_ratio = np.divide(
+                self.book.variance, self.book.reference_variance,
+                out=np.ones_like(self.book.variance), where=self.book.reference_variance > 0.0,
+            )
+            ratio = np.minimum(np.sqrt(var_ratio), 4.0)
             demand = demand * ratio**cfg.noise_volatility_exponent
         orders = cfg.noise_flow_scale * demand - cfg.noise_inventory_reversion * (
             self.noise_holdings - self.noise_target
         )
         orders = np.maximum(orders, -self.noise_holdings)
-        return _cap_buys_to_cash(orders[None, :], np.array([self.noise_cash]), self.prices,
-                                 cfg.transaction_cost_rate)[0]
+        return _cap_buys_to_cash_1d(orders, self.noise_cash, self.prices, cfg.transaction_cost_rate)
 
     def step(self, day_index: int) -> None:
         cfg = self.config
@@ -200,6 +221,8 @@ class CrossSectionMarket:
         expected = self.expected_returns()
         cap_weights = old_prices / old_prices.sum()
         who = self.investors.deciding(day)
+        holdings_who = self.investors.holdings[who]
+        cash_who = self.investors.cash[who]
         orders = self.investors.desired_orders(
             who,
             prices=old_prices,
@@ -209,9 +232,11 @@ class CrossSectionMarket:
             market_annual_variance=self.allocation_market_variance * TRADING_DAYS_PER_YEAR,
             attribute=self.attribute_signal(),
             config=cfg,
+            _holdings_who=holdings_who,
+            _cash_who=cash_who,
         )
-        orders = np.maximum(orders, -self.investors.holdings[who])
-        orders = _cap_buys_to_cash(orders, self.investors.cash[who], old_prices, cfg.transaction_cost_rate)
+        np.maximum(orders, -holdings_who, out=orders)
+        orders = _cap_buys_to_cash(orders, cash_who, old_prices, cfg.transaction_cost_rate)
         noise = self._noise_orders()
 
         net_shares = orders.sum(axis=0) + noise
@@ -223,14 +248,16 @@ class CrossSectionMarket:
         )
         self.prices = old_prices * np.exp(moves)
 
-        orders = _cap_buys_to_cash(orders, self.investors.cash[who], self.prices, cfg.transaction_cost_rate)
-        noise = _cap_buys_to_cash(noise[None, :], np.array([self.noise_cash]), self.prices,
-                                  cfg.transaction_cost_rate)[0]
+        orders = _cap_buys_to_cash(orders, cash_who, self.prices, cfg.transaction_cost_rate)
+        noise = _cap_buys_to_cash_1d(noise, self.noise_cash, self.prices, cfg.transaction_cost_rate)
         cost = cfg.transaction_cost_rate
-        investor_fees = (np.abs(orders) @ self.prices) * cost
-        self.investors.cash[who] -= orders @ self.prices + investor_fees
-        self.investors.holdings[who] += orders
-        noise_fee = float(np.abs(noise) @ self.prices) * cost
+        abs_orders = np.abs(orders)
+        abs_noise = np.abs(noise)
+        investor_fees = (abs_orders @ self.prices) * cost
+        self.investors.cash[who] = cash_who - (orders @ self.prices + investor_fees)
+        self.investors.holdings[who] = holdings_who + orders
+        noise_abs_value = float(abs_noise @ self.prices)
+        noise_fee = noise_abs_value * cost
         self.noise_cash -= float(noise @ self.prices) + noise_fee
         self.noise_holdings += noise
         executed = orders.sum(axis=0) + noise
@@ -255,7 +282,7 @@ class CrossSectionMarket:
             cfg.allocation_variance_decay * self.allocation_market_variance
             + (1 - cfg.allocation_variance_decay) * squared_market_return
         )
-        self.gross_volume[day] = float(np.abs(orders).sum(axis=0) @ self.prices + np.abs(noise) @ self.prices)
+        self.gross_volume[day] = float(abs_orders.sum(axis=0) @ self.prices + noise_abs_value)
         self.price_cap_hits[day] = int(capped.sum())
         self._record(day)
         self._check_conservation(day)
@@ -267,7 +294,7 @@ class CrossSectionMarket:
         if not np.all(np.isfinite(mispricing)) or mispricing.max() > MAXIMUM_LOG_MISPRICING:
             raise MarketDivergedError(f"prices diverged from intrinsic values on day {day}")
         expected_cash = self.initial_total_cash + self.dividends_paid
-        cash_error = abs(self.total_cash[day] - expected_cash) / expected_cash
+        cash_error = abs(self.total_cash[day] - expected_cash) / expected_cash if expected_cash > 0.0 else abs(self.total_cash[day] - expected_cash)
         shares = self.investors.holdings.sum(axis=0) + self.noise_holdings + self.market_maker_inventory
         share_error = float(np.max(np.abs(shares - 1.0)))
         self.maximum_share_error[day] = share_error
@@ -275,9 +302,9 @@ class CrossSectionMarket:
             raise RuntimeError(
                 f"conservation violated on day {day}: cash {cash_error:.3g}, shares {share_error:.3g}"
             )
-        if np.any(self.investors.cash < -CONSERVATION_TOLERANCE * self.initial_total_cash):
+        if self.investors.cash.size and float(self.investors.cash.min()) < -CONSERVATION_TOLERANCE * self.initial_total_cash:
             raise RuntimeError(f"negative investor cash on day {day}")
-        if np.any(self.investors.holdings < -CONSERVATION_TOLERANCE):
+        if self.investors.holdings.size and float(self.investors.holdings.min()) < -CONSERVATION_TOLERANCE:
             raise RuntimeError(f"short investor position on day {day}")
 
     def run(self) -> CrossSectionResult:

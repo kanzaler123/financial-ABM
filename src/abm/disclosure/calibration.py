@@ -142,6 +142,8 @@ def calibrate_csv(
             raise ValueError("size rank correlation needs at least two distinct sizes")
         spearman = statistics.correlation(_average_ranks(values), _average_ranks(log_sizes))
         latent_correlation = direction * 2 * math.sin(math.pi * spearman / 6)
+        if not -1.0 < latent_correlation < 1.0:
+            raise ValueError("perfect rank correlation between proxy and size cannot form a nondegenerate Gaussian copula")
         size_dependence = {
             "size_column": size_column, "n": len(sizes), "spearman_raw_vs_log_size": spearman,
             "conversion": "Gaussian copula: latent Pearson = 2*sin(pi*spearman/6), signed by direction so it "

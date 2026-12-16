@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Mapping
 
+from .platform_tuning import disable_power_throttling
 from .runner import resolve_code_revision
 from .stage2 import create_market_harness, simulation_config_from_dict
 from .telemetry import NonBlockingQueueSink, finish_observer_queue
@@ -71,6 +72,7 @@ def controlled_run_worker(
     status_queue: Any | None = None,
 ) -> None:
     """Run one simulation without allowing observers to affect its state."""
+    disable_power_throttling()
     sink = NonBlockingQueueSink(telemetry_queue)
     harness = None
     config = None

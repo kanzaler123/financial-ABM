@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, fields
 from datetime import date, datetime
+from functools import lru_cache
 from types import UnionType
 from typing import Any, Literal, Mapping, TypeVar, Union, get_args, get_origin, get_type_hints
 
@@ -21,8 +22,13 @@ def _require_non_empty(value: str, field_name: str) -> None:
 
 
 def _require_finite(value: float, field_name: str) -> None:
-    if not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{field_name} must be finite")
+
+
+@lru_cache(maxsize=None)
+def _cached_type_hints(cls: type) -> dict[str, Any]:
+    return get_type_hints(cls)
 
 
 def _encode_json(value: Any) -> JsonValue:
@@ -93,7 +99,7 @@ class SchemaMixin:
 
     @classmethod
     def from_dict(cls: type[SchemaT], data: Mapping[str, JsonValue]) -> SchemaT:
-        hints = get_type_hints(cls)
+        hints = _cached_type_hints(cls)
         expected_names = {field.name for field in fields(cls)}
         unknown = set(data) - expected_names
         if unknown:

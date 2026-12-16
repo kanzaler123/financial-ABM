@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import numpy as np
 from numpy.typing import NDArray
@@ -65,23 +66,15 @@ class QuasiOrderBook:
     ) -> MarketQuote:
         if submitted_orders.ndim != 1:
             raise ValueError("submitted_orders must be one-dimensional")
-        if not np.all(np.isfinite(submitted_orders)):
+        net_order_flow = float(submitted_orders.sum())
+        if not math.isfinite(net_order_flow) and not np.all(np.isfinite(submitted_orders)):
             raise ValueError("submitted_orders must be finite")
-        if not np.isfinite(public_news_impact):
+        if not math.isfinite(public_news_impact):
             raise ValueError("public_news_impact must be finite")
-        if realized_volatility < 0 or not np.isfinite(
-            realized_volatility
-        ):
-            raise ValueError(
-                "realized_volatility must be finite and nonnegative"
-            )
-        if (
-            realized_volatility_reference < 0
-            or not np.isfinite(realized_volatility_reference)
-        ):
-            raise ValueError(
-                "realized_volatility_reference must be finite and nonnegative"
-            )
+        if realized_volatility < 0 or not math.isfinite(realized_volatility):
+            raise ValueError("realized_volatility must be finite and nonnegative")
+        if realized_volatility_reference < 0 or not math.isfinite(realized_volatility_reference):
+            raise ValueError("realized_volatility_reference must be finite and nonnegative")
 
         volatility_reference = (
             realized_volatility_reference
@@ -105,15 +98,12 @@ class QuasiOrderBook:
         # and stressed markets both sit inside the responsive zone.
         target_depth_fraction = max(
             self.config.minimum_liquidity_fraction,
-            float(
-                np.exp(
-                    -self.config.liquidity_volatility_sensitivity
-                    * volatility_stress
-                )
+            math.exp(
+                -self.config.liquidity_volatility_sensitivity
+                * volatility_stress
             ),
         )
         gross_order_flow = float(np.abs(submitted_orders).sum())
-        net_order_flow = float(submitted_orders.sum())
         base_depth = self.config.liquidity_scale
         if self.config.liquidity_depth_basis == "notional":
             base_depth *= self.config.initial_price / self.mid_price
@@ -135,18 +125,12 @@ class QuasiOrderBook:
             1e-12,
         )
         if gross_order_flow > 0:
-            order_flow_imbalance = float(
-                np.clip(net_order_flow / gross_order_flow, -1.0, 1.0)
-            )
+            order_flow_imbalance = min(max(net_order_flow / gross_order_flow, -1.0), 1.0)
         else:
             order_flow_imbalance = 0.0
-        order_flow_surprise = float(
-            np.clip(
-                order_flow_imbalance
-                - self.expected_order_flow_imbalance,
-                -2.0,
-                2.0,
-            )
+        order_flow_surprise = min(
+            max(order_flow_imbalance - self.expected_order_flow_imbalance, -2.0),
+            2.0,
         )
         self.expected_order_flow_imbalance = (
             self.config.order_flow_memory
@@ -184,24 +168,12 @@ class QuasiOrderBook:
         )
         transient_change = self.transient_impact - transient_before
         unconstrained_demand_return = permanent_impact + transient_change
-        demand_log_return = float(
-            np.clip(
-                unconstrained_demand_return,
-                -self.config.max_log_return,
-                self.config.max_log_return,
-            )
-        )
-        price_cap_hit = not np.isclose(
-            demand_log_return,
-            unconstrained_demand_return,
-            rtol=0.0,
-            atol=1e-15,
-        )
+        max_lr = self.config.max_log_return
+        demand_log_return = min(max(unconstrained_demand_return, -max_lr), max_lr)
+        price_cap_hit = abs(demand_log_return - unconstrained_demand_return) > 1e-15
 
         mid_price_before = self.mid_price
-        self.mid_price *= float(
-            np.exp(public_news_impact + demand_log_return)
-        )
+        self.mid_price *= math.exp(public_news_impact + demand_log_return)
         depth_fraction = max(
             self.depth / base_depth,
             self.config.minimum_liquidity_fraction,
@@ -218,8 +190,8 @@ class QuasiOrderBook:
             / depth_fraction
         )
         half_spread = 0.5 * spread_log
-        bid_price = self.mid_price * float(np.exp(-half_spread))
-        ask_price = self.mid_price * float(np.exp(half_spread))
+        bid_price = self.mid_price * math.exp(-half_spread)
+        ask_price = self.mid_price * math.exp(half_spread)
         if net_order_flow > 0:
             execution_price = ask_price
         elif net_order_flow < 0:

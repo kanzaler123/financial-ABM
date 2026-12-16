@@ -55,7 +55,10 @@ def hill_tail_index(values: FloatArray, tail_fraction: float = 0.025) -> float:
     threshold = magnitudes[tail_size]
     if threshold <= 0:
         raise ValueError("Hill estimator threshold must be positive")
-    return float(1.0 / np.mean(np.log(magnitudes[:tail_size] / threshold)))
+    mean_log_excess = float(np.mean(np.log(magnitudes[:tail_size] / threshold)))
+    if mean_log_excess <= 0 or not np.isfinite(mean_log_excess):
+        raise ValueError("Hill estimator requires tail observations strictly above threshold")
+    return 1.0 / mean_log_excess
 
 
 def compute_moments(returns: FloatArray) -> FloatArray:
@@ -63,8 +66,15 @@ def compute_moments(returns: FloatArray) -> FloatArray:
     finite = returns[np.isfinite(returns)]
     if finite.size < 250:
         raise ValueError("at least 250 finite returns are required")
-    standardized = (finite - finite.mean()) / finite.std()
+    sd = float(finite.std())
+    if sd <= 0 or not np.isfinite(sd):
+        raise ValueError("return series must have positive finite variance")
+    standardized = (finite - finite.mean()) / sd
     absolute = np.abs(returns)
+    try:
+        hill = hill_tail_index(finite)
+    except ValueError:
+        hill = float("nan")
     return np.array(
         (
             float(np.std(finite, ddof=1)),
@@ -75,7 +85,7 @@ def compute_moments(returns: FloatArray) -> FloatArray:
             _autocorrelation(absolute, 20),
             float(np.quantile(finite, 0.01)),
             float(np.quantile(finite, 0.99)),
-            hill_tail_index(finite),
+            hill,
         ),
         dtype=np.float64,
     )
@@ -315,6 +325,8 @@ def objective(simulated: FloatArray, target: EmpiricalTarget) -> dict[str, objec
         }
     mean = finite_rows.mean(axis=0)
     scale = target.standard_errors * np.sqrt(1.0 + 1.0 / finite_rows.shape[0])
+    if np.any(scale <= 0) or not np.all(np.isfinite(scale)):
+        raise ValueError("empirical target standard errors must be finite and positive")
     t_statistics = (mean - target.moments) / scale
     return {
         "j": float(np.sum(t_statistics**2)),

@@ -49,6 +49,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
 from math import erfc, isfinite, sqrt
+from numbers import Real
 from typing import Any
 
 import numpy as np
@@ -175,73 +176,57 @@ class PolicyRegime:
     assurer_min_quality: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.assurance_scope not in ASSURANCE_SCOPES:
-            raise ValueError(f"assurance_scope must be one of {ASSURANCE_SCOPES}")
-        if self.assurer_selection not in ASSURER_SELECTIONS:
-            raise ValueError(f"assurer_selection must be one of {ASSURER_SELECTIONS}")
-        if self.assurer_observation not in ASSURER_OBSERVATIONS:
-            raise ValueError(f"assurer_observation must be one of {ASSURER_OBSERVATIONS}")
-        if (type(self.assurer_prior_share) not in (int, float)
-                or not isfinite(self.assurer_prior_share)
-                or not 0.0 <= self.assurer_prior_share <= 1.0):
-            raise ValueError("assurer_prior_share must be finite and in [0, 1]")
-        if (type(self.assurer_prior_strength) not in (int, float)
-                or not isfinite(self.assurer_prior_strength)
-                or self.assurer_prior_strength <= 0.0):
-            raise ValueError("assurer_prior_strength must be finite and positive")
-        if (type(self.assurer_smoothing) not in (int, float)
-                or not isfinite(self.assurer_smoothing)
-                or not 0.0 <= self.assurer_smoothing < 1.0):
-            raise ValueError("assurer_smoothing must be finite and in [0, 1)")
-        if (type(self.assurer_min_quality) not in (int, float)
-                or not isfinite(self.assurer_min_quality)
-                or not 0.0 <= self.assurer_min_quality <= 1.0):
-            raise ValueError("assurer_min_quality must be finite and in [0, 1]")
-        for name in ("assurer_liability", "assurance_fee", "assurer_effort_cost"):
+        for name, allowed in (
+            ("assurance_scope", ASSURANCE_SCOPES),
+            ("assurer_selection", ASSURER_SELECTIONS),
+            ("assurer_observation", ASSURER_OBSERVATIONS),
+            ("fixed_fine_basis", FIXED_FINE_BASES),
+            ("audit_allocation", AUDIT_ALLOCATIONS),
+        ):
+            if getattr(self, name) not in allowed:
+                raise ValueError(f"{name} must be one of {allowed}")
+        for name in ("audit_rule_public", "audit_band_rates_public", "publish_audit_results"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name} must be boolean")
+        for name in ("assurer_count", "reporting_interval_days"):
             value = getattr(self, name)
-            if type(value) not in (int, float) or not isfinite(value) or value < 0:
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        for name, lo, hi, inclusive_hi in (
+            ("assurer_prior_share", 0.0, 1.0, True),
+            ("assurer_smoothing", 0.0, 1.0, False),
+            ("assurer_min_quality", 0.0, 1.0, True),
+            ("audit_probability", 0.0, 1.0, True),
+            ("transparency", 0.0, 1.0, True),
+        ):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not isinstance(v, Real) or not isfinite(v) or v < lo or (v > hi if inclusive_hi else v >= hi):
+                raise ValueError(f"{name} must be finite and in [{lo}, {hi}{']' if inclusive_hi else ')'}")
+        for name in ("assurer_prior_strength", "audit_jump_threshold"):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not isinstance(v, Real) or not isfinite(v) or v <= 0.0:
+                raise ValueError(f"{name} must be finite and positive")
+        for name in ("assurer_liability", "assurance_fee", "assurer_effort_cost", "penalty", "subsidy", "fixed_fine", "disclosure_noise_sd"):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not isinstance(v, Real) or not isfinite(v) or v < 0.0:
                 raise ValueError(f"{name} must be finite and nonnegative")
-        if type(self.assurer_count) is not int or self.assurer_count < 1:
-            raise ValueError("assurer_count must be a positive integer")
         if self.assurance_scope == "none":
             if any(getattr(self, name) != value for name, value in ASSURANCE_DEFAULTS.items()):
                 raise ValueError("assurance options need an assurance_scope")
         elif self.assurer_effort_cost <= 0:
             raise ValueError("assurance needs a positive assurer_effort_cost")
-        if self.fixed_fine_basis not in FIXED_FINE_BASES:
-            raise ValueError(f"fixed_fine_basis must be one of {FIXED_FINE_BASES}")
-        if self.audit_allocation not in AUDIT_ALLOCATIONS:
-            raise ValueError(f"audit_allocation must be one of {AUDIT_ALLOCATIONS}")
-        if type(self.audit_rule_public) is not bool:
-            raise ValueError("audit_rule_public must be boolean")
-        if not isfinite(self.audit_jump_threshold) or self.audit_jump_threshold <= 0:
-            raise ValueError("audit_jump_threshold must be finite and positive")
         if type(self.audit_commitment_buckets) is not int or self.audit_commitment_buckets < 0 or self.audit_commitment_buckets == 1:
             raise ValueError("audit_commitment_buckets must be 0 (exact) or an integer >= 2")
         if self.audit_commitment_buckets >= 2 and (
             self.audit_allocation not in STACKELBERG_ALLOCATIONS or not self.audit_rule_public
         ):
             raise ValueError("audit_commitment_buckets requires a public Stackelberg audit_allocation")
-        if type(self.audit_band_rates_public) is not bool:
-            raise ValueError("audit_band_rates_public must be boolean")
         if self.audit_band_rates_public and self.audit_commitment_buckets < 2:
             raise ValueError("audit_band_rates_public requires audit_commitment_buckets >= 2")
-        if not 0 <= self.audit_probability <= 1 or not 0 <= self.transparency <= 1:
-            raise ValueError("audit_probability and transparency must be in [0, 1]")
-        if self.penalty < 0 or self.subsidy < 0:
-            raise ValueError("penalty and subsidy must be nonnegative")
-        if not isfinite(self.fixed_fine) or self.fixed_fine < 0:
-            raise ValueError("fixed_fine must be finite and nonnegative")
-        if not isfinite(self.disclosure_noise_sd) or self.disclosure_noise_sd < 0:
-            raise ValueError("disclosure_noise_sd must be finite and nonnegative")
         if self.disclosure_delay_days is not None and (
             type(self.disclosure_delay_days) is not int or self.disclosure_delay_days < 0
         ):
             raise ValueError("disclosure_delay_days must be a nonnegative integer or None")
-        if type(self.publish_audit_results) is not bool:
-            raise ValueError("publish_audit_results must be boolean")
-        if type(self.reporting_interval_days) is not int or self.reporting_interval_days < 1:
-            raise ValueError("reporting_interval_days must be a positive integer")
 
     @classmethod
     def baseline(cls, domain: DomainSpec) -> "PolicyRegime":
@@ -256,20 +241,18 @@ class PolicyRegime:
     def to_dict(self) -> dict[str, Any]:
         """Serialized regime; defaults of later options are omitted so earlier identities are unchanged."""
         payload = asdict(self)
-        if not self.fixed_fine:
-            payload.pop("fixed_fine")
-        if self.fixed_fine_basis == "case":
-            payload.pop("fixed_fine_basis")
-        if self.audit_allocation == "uniform":
-            payload.pop("audit_allocation")
-        if self.audit_rule_public:
-            payload.pop("audit_rule_public")
-        if self.audit_allocation != "jump":
-            payload.pop("audit_jump_threshold")
-        if self.audit_commitment_buckets == 0:
-            payload.pop("audit_commitment_buckets")
-        if not self.audit_band_rates_public:
-            payload.pop("audit_band_rates_public")
+        omitted = (
+            ("fixed_fine", not self.fixed_fine),
+            ("fixed_fine_basis", self.fixed_fine_basis == "case"),
+            ("audit_allocation", self.audit_allocation == "uniform"),
+            ("audit_rule_public", self.audit_rule_public),
+            ("audit_jump_threshold", self.audit_allocation != "jump"),
+            ("audit_commitment_buckets", self.audit_commitment_buckets == 0),
+            ("audit_band_rates_public", not self.audit_band_rates_public),
+        )
+        for name, should_drop in omitted:
+            if should_drop:
+                payload.pop(name)
         for name, value in ASSURANCE_DEFAULTS.items():
             if payload[name] == value:
                 payload.pop(name)
@@ -305,10 +288,17 @@ def audit_probabilities(
         return np.full(size, mean)
     budget = size * mean
     if regime.audit_allocation == "value":
+        if np.any(values < 0.0) or not np.all(np.isfinite(values)):
+            raise ValueError("firm values must be finite and nonnegative")
         probability = np.ones(size)
         free = np.ones(size, dtype=bool)
         while free.any():
-            probability[free] = (budget - (size - free.sum())) * values[free] / values[free].sum()
+            remaining_budget = budget - (size - int(free.sum()))
+            free_sum = float(values[free].sum())
+            if free_sum > 0.0:
+                probability[free] = remaining_budget * values[free] / free_sum
+            else:
+                probability[free] = remaining_budget / int(free.sum())
             over = free & (probability > 1.0)
             if not over.any():
                 break
@@ -576,30 +566,119 @@ def stackelberg_audit_probabilities(
     return probability
 
 
-def _upper_concave_hull_segments(
-    q_grid: NDArray[np.float64], p_values: NDArray[np.float64],
+def _solve_zero_fine_threshold(
+    *,
+    a_real: float,
+    wash_weights: NDArray[np.float64],
+    audit_counts: NDArray[np.float64],
+    beta_1: float,
+    beta: float,
+    tau: float,
+    penalty: float,
+    subsidy: float,
+    wash_cost_ratio: float,
+    max_benefit: float,
+    iterations: int = 40,
+    early_bounds: bool = True,
+) -> float:
+    """Upper-bound deterrence threshold ``q*`` when ``fixed_fine == 0`` or ``pi == 0``."""
+    if early_bounds and max_benefit <= 0.0 and subsidy <= 0.0:
+        return 0.0
+    sqrt_wcr = sqrt(wash_cost_ratio)
+    m_r = max_benefit * a_real + subsidy
+
+    def positive_wash_margin(q: float) -> bool:
+        aw = float(np.power(1.0 - q, audit_counts) @ wash_weights)
+        d_q = 0.0 if q <= 0.0 else (beta_1 * q) / (1.0 - (1.0 - q) * beta)
+        net_w = max(0.0, max_benefit * (1.0 - tau) * aw - penalty * d_q)
+        return net_w > sqrt_wcr * m_r
+
+    if early_bounds:
+        if not positive_wash_margin(0.0):
+            return 0.0
+        if positive_wash_margin(1.0):
+            return 1.0
+    lo, hi = 0.0, 1.0
+    for _ in range(iterations):
+        mid = 0.5 * (lo + hi)
+        if positive_wash_margin(mid):
+            lo = mid
+        else:
+            hi = mid
+    return min(1.0, hi + 1e-5)
+
+
+def _upper_concave_hull_segments_list(
+    ql: list[float], pl: list[float],
 ) -> list[tuple[float, float, float]]:
-    """Return strictly decreasing-slope segments ``(slope, q_start, q_end)`` of upper concave hull."""
+    """Fast pure-Python-list version of upper concave hull segments (0-ULP identical)."""
     hull_idx: list[int] = [0]
-    for idx in range(1, q_grid.size):
-        if p_values[idx] <= p_values[hull_idx[-1]] + 1e-15:
+    n = len(ql)
+    for idx in range(1, n):
+        p_idx = pl[idx]
+        if p_idx <= pl[hull_idx[-1]] + 1e-15:
             continue
+        q_idx = ql[idx]
         while len(hull_idx) >= 2:
-            i0, i1 = hull_idx[-2], hull_idx[-1]
-            slope_prev = (p_values[i1] - p_values[i0]) / (q_grid[i1] - q_grid[i0])
-            slope_curr = (p_values[idx] - p_values[i1]) / (q_grid[idx] - q_grid[i1])
+            i0 = hull_idx[-2]
+            i1 = hull_idx[-1]
+            slope_prev = (pl[i1] - pl[i0]) / (ql[i1] - ql[i0])
+            slope_curr = (p_idx - pl[i1]) / (q_idx - ql[i1])
             if slope_curr >= slope_prev - 1e-15:
                 hull_idx.pop()
             else:
                 break
         hull_idx.append(idx)
     segments: list[tuple[float, float, float]] = []
-    for left, right in zip(hull_idx, hull_idx[1:]):
-        dq = float(q_grid[right] - q_grid[left])
-        dp = float(p_values[right] - p_values[left])
+    for k in range(len(hull_idx) - 1):
+        left = hull_idx[k]
+        right = hull_idx[k + 1]
+        dq = ql[right] - ql[left]
+        dp = pl[right] - pl[left]
         if dq > 1e-15 and dp > 1e-15:
-            segments.append((dp / dq, float(q_grid[left]), float(q_grid[right])))
+            segments.append((dp / dq, ql[left], ql[right]))
     return segments
+
+
+def _upper_concave_hull_segments(
+    q_grid: NDArray[np.float64], p_values: NDArray[np.float64],
+) -> list[tuple[float, float, float]]:
+    """Return strictly decreasing-slope segments ``(slope, q_start, q_end)`` of upper concave hull."""
+    return _upper_concave_hull_segments_list(q_grid.tolist(), p_values.tolist())
+
+
+def _waterfill_upper_concave_envelope(
+    q_grid: NDArray[np.float64],
+    values: NDArray[np.float64],
+    budget: float,
+    residual_weights: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Solve global upper-concave-envelope water-filling and distribute any residual budget."""
+    size = values.shape[0]
+    ql = q_grid.tolist()
+    val_rows = values.tolist()
+    all_segments: list[tuple[float, int, float, float]] = []
+    for i, row in enumerate(val_rows):
+        for slope, q_left, q_right in _upper_concave_hull_segments_list(ql, row):
+            all_segments.append((slope, i, q_left, q_right))
+    all_segments.sort(key=lambda item: (-item[0], item[1], item[2]))
+
+    probability = np.zeros(size, dtype=np.float64)
+    remaining = float(budget)
+    for _, idx, q_left, q_right in all_segments:
+        if remaining <= 1e-15:
+            break
+        dq = q_right - q_left
+        if dq <= remaining + 1e-15:
+            probability[idx] = q_right
+            remaining = max(0.0, remaining - dq)
+        else:
+            probability[idx] = q_left + remaining
+            remaining = 0.0
+            break
+    if remaining > 1e-15:
+        _distribute_budget_proportionally(probability, remaining, residual_weights, np.ones(size, dtype=bool))
+    return probability
 
 
 def bayesian_stackelberg_audit_probabilities(
@@ -659,15 +738,22 @@ def bayesian_stackelberg_audit_probabilities(
 
     # Find universal zero-fine threshold q* so the grid spans [0, min(1, q* + eps)].
     tau = regime.transparency
-    lo, hi = 0.0, 1.0
-    for _ in range(36):
-        mid = 0.5 * (lo + hi)
-        aw_m = float(np.power(1.0 - mid, audit_counts) @ wash_weights)
-        if (1.0 - tau) * aw_m > np.sqrt(wash_cost_ratio) * a_real:
-            lo = mid
-        else:
-            hi = mid
-    q_star = min(1.0, hi + 1e-5)
+    penalty = regime.penalty
+    subsidy = regime.subsidy
+    q_star = _solve_zero_fine_threshold(
+        a_real=a_real,
+        wash_weights=wash_weights,
+        audit_counts=audit_counts,
+        beta_1=beta_1,
+        beta=beta,
+        tau=tau,
+        penalty=penalty,
+        subsidy=subsidy,
+        wash_cost_ratio=wash_cost_ratio,
+        max_benefit=float(np.max(np.maximum(benefit_arr, 0.0))),
+        iterations=36,
+        early_bounds=False,
+    )
     # Cluster grid points near 0 where D'(q) is steepest, plus exact endpoint q_star.
     u = np.linspace(0.0, 1.0, grid_points)
     q_grid = q_star * (u ** 1.6)
@@ -682,8 +768,14 @@ def bayesian_stackelberg_audit_probabilities(
     p_det_clean = np.zeros((size, q_grid.size), dtype=np.float64)
 
     if max_change_per_period is None:
-        surplus_num = (benefit_arr[:, None] ** 2) * np.maximum(
-            ((1.0 - tau) * aw[None, :]) ** 2 / wash_cost_ratio - a_real ** 2, 0.0
+        m_real = np.maximum(benefit_arr, 0.0) * a_real + subsidy
+        net_wash_grid = np.maximum(
+            np.maximum(benefit_arr, 0.0)[:, None] * (1.0 - tau) * aw[None, :] - penalty * d_q[None, :],
+            0.0,
+        )
+        surplus_num = np.maximum(
+            net_wash_grid**2 / wash_cost_ratio - m_real[:, None] ** 2,
+            0.0,
         )
         for g in range(q_grid.size):
             if d_q[g] <= 0.0:
@@ -702,11 +794,11 @@ def bayesian_stackelberg_audit_probabilities(
         b_col = np.maximum(benefit_arr, 0.0)[:, None]
         f_col = f_frac[:, None]
         cap = float(max_change_per_period)
-        ar = b_col * a_real
+        ar = b_col * a_real + subsidy
         dr = np.minimum(ar / (2.0 * c_mat), cap)
         vi = np.maximum(0.0, ar * dr - c_mat * dr * dr)
         for g in range(q_grid.size):
-            aw_col = b_col * (1.0 - tau) * aw[g]
+            aw_col = np.maximum(b_col * (1.0 - tau) * aw[g] - penalty * d_q[g], 0.0)
             dw = np.minimum(aw_col / (2.0 * wash_cost_ratio * c_mat), cap)
             vw = aw_col * dw - wash_cost_ratio * c_mat * dw * dw - f_col * d_q[g]
             p_det_clean[:, g] = (vw <= vi + 1e-15).astype(np.float64) @ gh_w
@@ -718,28 +810,7 @@ def bayesian_stackelberg_audit_probabilities(
         at_qstar = (q_grid >= q_star - 1e-12).astype(np.float64)[None, :]
         p_det = clean_col * p_det_clean + (1.0 - clean_col) * at_qstar
 
-    all_segments: list[tuple[float, int, float, float]] = []
-    for i in range(size):
-        for slope, q_left, q_right in _upper_concave_hull_segments(q_grid, p_det[i]):
-            all_segments.append((slope, i, q_left, q_right))
-    all_segments.sort(key=lambda item: (-item[0], item[1], item[2]))
-
-    probability = np.zeros(size, dtype=np.float64)
-    remaining = float(budget)
-    for _, idx, q_left, q_right in all_segments:
-        if remaining <= 1e-15:
-            break
-        dq = q_right - q_left
-        if dq <= remaining + 1e-15:
-            probability[idx] = q_right
-            remaining = max(0.0, remaining - dq)
-        else:
-            probability[idx] = q_left + remaining
-            remaining = 0.0
-            break
-
-    if remaining > 1e-15:
-        _distribute_budget_proportionally(probability, remaining, np.ones(size), np.ones(size, dtype=bool))
+    probability = _waterfill_upper_concave_envelope(q_grid, p_det, budget, np.ones(size))
 
     if return_clean_deterrence:
         clean_det = np.array([float(np.interp(probability[i], q_grid, p_det_clean[i])) for i in range(size)])

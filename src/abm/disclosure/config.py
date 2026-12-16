@@ -177,11 +177,10 @@ class MarketConfig:
                 or any(left >= right for left, right in zip(fractions, fractions[1:]))):
             raise ValueError("firm_action_fractions must be finite, strictly increasing and in (0,1]")
         object.__setattr__(self, "firm_action_fractions", fractions)
-        for name in ("imitation_interval", "firm_decision_interval", "financing_repricing_interval", "financing_horizon_days"):
-            value = getattr(self, name)
-            if type(value) is not int or value < 1:
-                raise ValueError(f"{name} must be a positive integer")
-        for name in ("n_investors", "n_firms", "trading_days", "decision_interval_max"):
+        for name in (
+            "imitation_interval", "firm_decision_interval", "financing_repricing_interval", "financing_horizon_days",
+            "n_investors", "n_firms", "trading_days", "decision_interval_max",
+        ):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
@@ -211,6 +210,9 @@ class MarketConfig:
             raise ValueError("investor and noise float shares must not exceed one")
         if self.liquidity_fraction <= 0 or self.depth_resilience <= 0:
             raise ValueError("liquidity_fraction and depth_resilience must be positive")
+        for name in ("initial_equity_share", "initial_market_volatility", "initial_asset_volatility"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive")
         for name in (
             "intrinsic_value_log_sd", "cash_flow_yield", "fundamental_volatility",
             "initial_market_volatility", "initial_asset_volatility",
@@ -238,18 +240,16 @@ class MarketConfig:
         else:
             payload["firm_action_fractions"] = list(self.firm_action_fractions)
         # Defaults are omitted so that identities from before these options stay unchanged.
-        if self.imitation_rule == "type_mean":
-            payload.pop("imitation_rule")
-        if self.firm_learning_context == "exposure":
-            payload.pop("firm_learning_context")
-        if self.firm_learning_rate_power == 0.0:
-            payload.pop("firm_learning_rate_power")
-        if self.firm_belief_decay == 0.15:
-            payload.pop("firm_belief_decay")
-        if self.firm_cost_budget_fraction == 0.0:
-            payload.pop("firm_cost_budget_fraction")
-        if self.financing_rating_slope == 0.0:
-            payload.pop("financing_rating_slope")
+        for name, default in (
+            ("imitation_rule", "type_mean"),
+            ("firm_learning_context", "exposure"),
+            ("firm_learning_rate_power", 0.0),
+            ("firm_belief_decay", 0.15),
+            ("firm_cost_budget_fraction", 0.0),
+            ("financing_rating_slope", 0.0),
+        ):
+            if payload[name] == default:
+                payload.pop(name)
         return payload
 
     @classmethod

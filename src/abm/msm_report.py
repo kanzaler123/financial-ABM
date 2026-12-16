@@ -101,7 +101,7 @@ def paired_effect(full: FloatArray, ablated: FloatArray) -> dict[str, dict[str, 
             "difference": change,
             "ci_low": change - float(half_width[column]),
             "ci_high": change + float(half_width[column]),
-            "relative_change": change / base if base != 0 else float("nan"),
+            "relative_change": change / base if base != 0 else None,
         }
     return {"paired_seeds": int(count), "moments": effects}
 
@@ -327,7 +327,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         workers=args.workers,
     )
     with destination.open("x", encoding="utf-8") as handle:
-        handle.write(json.dumps(report, indent=2) + "\n")
+        handle.write(json.dumps(report, indent=2, allow_nan=False) + "\n")
     write_figures(report, args.report_dir)
     write_markdown(report, args.report_dir)
     print((args.report_dir / "report.md").read_text(encoding="utf-8"))

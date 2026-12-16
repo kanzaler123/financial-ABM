@@ -167,6 +167,8 @@ def compare_groups(
             "simulation": simulation_cross,
             "relative_error": (
                 abs(simulation_cross - empirical_cross) / empirical_cross
+                if empirical_cross > 0.0
+                else (0.0 if simulation_cross == 0.0 else float("inf"))
             ),
         },
     }

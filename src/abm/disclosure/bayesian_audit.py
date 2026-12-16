@@ -28,9 +28,9 @@ from .domain import DomainSpec
 from .policy import (
     BAYESIAN_STACKELBERG_ALLOCATIONS,
     PolicyRegime,
-    _distribute_budget_proportionally,
+    _solve_zero_fine_threshold,
     _timing_factors,
-    _upper_concave_hull_segments,
+    _waterfill_upper_concave_envelope,
 )
 
 FloatArray = NDArray[np.float64]
@@ -47,44 +47,6 @@ class _PlanSnapshot:
     regime: PolicyRegime
     report_ref: FloatArray
     g_dirty_ref: FloatArray
-
-
-def _solve_zero_fine_threshold(
-    *,
-    a_real: float,
-    wash_weights: FloatArray,
-    audit_counts: FloatArray,
-    beta_1: float,
-    beta: float,
-    tau: float,
-    penalty: float,
-    subsidy: float,
-    wash_cost_ratio: float,
-    max_benefit: float,
-) -> float:
-    """Upper-bound deterrence threshold ``q*`` when ``fixed_fine == 0`` or ``pi == 0``."""
-    if max_benefit <= 0.0 and subsidy <= 0.0:
-        return 0.0
-
-    def positive_wash_margin(q: float) -> bool:
-        aw = float(np.power(1.0 - q, audit_counts) @ wash_weights)
-        d_q = 0.0 if q <= 0.0 else (beta_1 * q) / (1.0 - (1.0 - q) * beta)
-        net_w = max(0.0, max_benefit * (1.0 - tau) * aw - penalty * d_q)
-        m_r = max_benefit * a_real + subsidy
-        return net_w > np.sqrt(wash_cost_ratio) * m_r
-
-    if not positive_wash_margin(0.0):
-        return 0.0
-    if positive_wash_margin(1.0):
-        return 1.0
-    lo, hi = 0.0, 1.0
-    for _ in range(40):
-        mid = 0.5 * (lo + hi)
-        if positive_wash_margin(mid):
-            lo = mid
-        else:
-            hi = mid
-    return min(1.0, hi + 1e-5)
 
 
 def _evaluate_type_choices(
@@ -217,25 +179,44 @@ def _solve_menu_constrained_bands(
             return obj, prob, labels
 
         # General G >= 3: exact UCE water-filling restricted to the G-point discrete menu
+        qml = q_m.tolist()
+        uml = u_m.tolist()
         segments: list[tuple[float, int, int, int]] = []
-        for i in range(n):
-            # Upper concave hull on the G discrete menu points (index-tracked)
-            hull: list[int] = []
-            for j in range(m_len):
-                while len(hull) >= 2:
-                    j1, j2 = hull[-2], hull[-1]
-                    s1 = (u_m[i, j2] - u_m[i, j1]) / max(1e-15, q_m[j2] - q_m[j1])
-                    s2 = (u_m[i, j] - u_m[i, j2]) / max(1e-15, q_m[j] - q_m[j2])
-                    if s2 >= s1 - 1e-15:
-                        hull.pop()
-                    else:
-                        break
-                hull.append(j)
-            for pos in range(len(hull) - 1):
-                j_lo, j_hi = hull[pos], hull[pos + 1]
-                slope = float((u_m[i, j_hi] - u_m[i, j_lo]) / max(1e-15, q_m[j_hi] - q_m[j_lo]))
-                if slope > 0.0:
-                    segments.append((slope, i, j_lo, j_hi))
+        if m_len == 3:
+            dq01 = max(1e-15, qml[1] - qml[0])
+            dq12 = max(1e-15, qml[2] - qml[1])
+            dq02 = max(1e-15, qml[2] - qml[0])
+            for i, row in enumerate(uml):
+                u0, u1, u2 = row[0], row[1], row[2]
+                s1 = (u1 - u0) / dq01
+                s2 = (u2 - u1) / dq12
+                if s2 >= s1 - 1e-15:
+                    s02 = (u2 - u0) / dq02
+                    if s02 > 0.0:
+                        segments.append((s02, i, 0, 2))
+                else:
+                    if s1 > 0.0:
+                        segments.append((s1, i, 0, 1))
+                    if s2 > 0.0:
+                        segments.append((s2, i, 1, 2))
+        else:
+            for i, row in enumerate(uml):
+                hull: list[int] = []
+                for j in range(m_len):
+                    while len(hull) >= 2:
+                        j1, j2 = hull[-2], hull[-1]
+                        s1 = (row[j2] - row[j1]) / max(1e-15, qml[j2] - qml[j1])
+                        s2 = (row[j] - row[j2]) / max(1e-15, qml[j] - qml[j2])
+                        if s2 >= s1 - 1e-15:
+                            hull.pop()
+                        else:
+                            break
+                    hull.append(j)
+                for pos in range(len(hull) - 1):
+                    j_lo, j_hi = hull[pos], hull[pos + 1]
+                    slope = (row[j_hi] - row[j_lo]) / max(1e-15, qml[j_hi] - qml[j_lo])
+                    if slope > 0.0:
+                        segments.append((slope, i, j_lo, j_hi))
         segments.sort(key=lambda item: (-item[0], item[1], item[2]))
         leftover = float(rem)
         for _, i, j_lo, j_hi in segments:
@@ -243,14 +224,13 @@ def _solve_menu_constrained_bands(
                 break
             if labels[i] != j_lo:
                 continue
-            dq = float(q_m[j_hi] - q_m[j_lo])
+            dq = qml[j_hi] - qml[j_lo]
             if dq <= leftover + 1e-12:
                 labels[i] = j_hi
                 leftover = max(0.0, leftover - dq)
             else:
-                # Step to the highest intermediate band <= leftover without going fractional, then keep filling.
                 for j_mid in range(j_hi - 1, j_lo, -1):
-                    dq_mid = float(q_m[j_mid] - q_m[j_lo])
+                    dq_mid = qml[j_mid] - qml[j_lo]
                     if dq_mid <= leftover + 1e-12:
                         labels[i] = j_mid
                         leftover = max(0.0, leftover - dq_mid)
@@ -731,21 +711,35 @@ class BayesianAuditFilter:
         vi_d = np.maximum(0.0, m_real * dr_d - c_dirty * dr_d * dr_d)
 
         pi_dirty = 1.0 if regime.fixed_fine_basis == "report" else 0.0
-        d_clean_grid = np.zeros((size, self.k_nodes, g_count), dtype=np.float64)
-        d_dirty_grid = np.zeros((size, self.k_nodes, g_count), dtype=np.float64)
-        d_after_clear_grid = np.zeros((size, self.k_nodes, g_count), dtype=np.float64)
+        d_clean_grid = np.empty((size, self.k_nodes, g_count), dtype=np.bool_)
+        d_dirty_grid = np.empty((size, self.k_nodes, g_count), dtype=np.bool_)
+        d_after_clear_grid = np.empty((size, self.k_nodes, g_count), dtype=np.bool_)
+
+        b_vis = b_col * (1.0 - regime.transparency)
+        wc_c = w_ratio * c_clean
+        two_wc_c = 2.0 * wc_c
+        wc_d = w_ratio * c_dirty
+        two_wc_d = 2.0 * wc_d
+        vi_c_tol = vi_c + 1e-15
+        vi_d_tol = vi_d + 1e-15
+        aw_l = aw.tolist()
+        dq_l = d_q.tolist()
+        pen = regime.penalty
+        same_pi = pi_dirty == 1.0
 
         for g in range(g_count):
-            net_w = np.maximum(b_col * (1.0 - regime.transparency) * aw[g] - regime.penalty * d_q[g], 0.0)
-            dw_c = np.clip(net_w / (2.0 * w_ratio * c_clean), 0.0, cap)
-            vw_c = net_w * dw_c - w_ratio * c_clean * dw_c * dw_c - f_col * d_q[g]
-            d_clean_grid[:, :, g] = (vw_c <= vi_c + 1e-15).astype(np.float64)
+            dq_g = dq_l[g]
+            net_w = np.maximum(b_vis * aw_l[g] - pen * dq_g, 0.0)
+            f_dq = f_col * dq_g
 
-            dw_d = np.clip(net_w / (2.0 * w_ratio * c_dirty), 0.0, cap)
-            vw_d_open = net_w * dw_d - w_ratio * c_dirty * dw_d * dw_d - pi_dirty * f_col * d_q[g]
-            d_dirty_grid[:, :, g] = (vw_d_open <= vi_d + 1e-15).astype(np.float64)
-            vw_d_cleared = net_w * dw_d - w_ratio * c_dirty * dw_d * dw_d - f_col * d_q[g]
-            d_after_clear_grid[:, :, g] = (vw_d_cleared <= vi_d + 1e-15).astype(np.float64)
+            dw_c = np.clip(net_w / two_wc_c, 0.0, cap)
+            d_clean_grid[:, :, g] = (net_w * dw_c - wc_c * dw_c * dw_c - f_dq) <= vi_c_tol
+
+            dw_d = np.clip(net_w / two_wc_d, 0.0, cap)
+            base_vw_d = net_w * dw_d - wc_d * dw_d * dw_d
+            cleared_d = (base_vw_d - f_dq) <= vi_d_tol
+            d_after_clear_grid[:, :, g] = cleared_d
+            d_dirty_grid[:, :, g] = cleared_d if same_pi else (base_vw_d <= vi_d_tol)
 
         # Exact 2-state RMAB Bellman continuation differential Delta J_{i,k} = V_clean - V_dirty
         # Derived directly from discounted budget-shadow-price savings over the financing horizon:
@@ -756,12 +750,12 @@ class BayesianAuditFilter:
         if regime.fixed_fine > 0.0 and regime.fixed_fine_basis == "case":
             # First q_grid entry where each (i, k) is deterred when clean
             has_det_c = d_clean_grid.any(axis=2)
-            idx_c = np.argmax(d_clean_grid > 0.5, axis=2)
+            idx_c = np.argmax(d_clean_grid, axis=2)
             q_det_c = np.where(has_det_c, q_grid[idx_c], q_star)
             delta_j_clean = horizon_factor * np.maximum(0.0, 1.0 - q_det_c / q_star)
 
             has_det_d = d_after_clear_grid.any(axis=2)
-            idx_d = np.argmax(d_after_clear_grid > 0.5, axis=2)
+            idx_d = np.argmax(d_after_clear_grid, axis=2)
             q_det_d = np.where(has_det_d, q_grid[idx_d], q_star)
             delta_j_dirty = horizon_factor * np.maximum(0.0, 1.0 - q_det_d / q_star)
         else:
@@ -788,11 +782,13 @@ class BayesianAuditFilter:
 
         # Public Stackelberg commitment: exact Bellman expected value U_i(q) over q_grid
         q_row = q_grid[None, None, :]
+        d_clean_f = d_clean_grid.astype(np.float64)
+        d_dirty_f = d_dirty_grid.astype(np.float64)
         q_clean_val = (
-            d_clean_grid * (1.0 + delta_j_clean[:, :, None])
-            + (1.0 - d_clean_grid) * q_row * delta_j_clean[:, :, None]
+            d_clean_f * (1.0 + delta_j_clean[:, :, None])
+            + (1.0 - d_clean_f) * q_row * delta_j_clean[:, :, None]
         )
-        q_dirty_val = d_dirty_grid + q_row * delta_j_dirty[:, :, None]
+        q_dirty_val = d_dirty_f + q_row * delta_j_dirty[:, :, None]
 
         # Expected value per firm across joint posterior (w_clean, w_dirty), shape (N, G)
         expected_u = (
@@ -800,29 +796,7 @@ class BayesianAuditFilter:
             + np.einsum("ik,ikg->ig", self.w_dirty, q_dirty_val)
         ) * weights[:, None]
 
-        # Global Upper-Concave-Envelope Water-Filling (exact Lagrangian optimum)
-        all_segments: list[tuple[float, int, float, float]] = []
-        for i in range(size):
-            for slope, q_left, q_right in _upper_concave_hull_segments(q_grid, expected_u[i]):
-                all_segments.append((slope, i, q_left, q_right))
-        all_segments.sort(key=lambda item: (-item[0], item[1], item[2]))
-
-        probability = np.zeros(size, dtype=np.float64)
-        remaining = float(budget)
-        for _, idx, q_left, q_right in all_segments:
-            if remaining <= 1e-15:
-                break
-            dq = q_right - q_left
-            if dq <= remaining + 1e-15:
-                probability[idx] = q_right
-                remaining = max(0.0, remaining - dq)
-            else:
-                probability[idx] = q_left + remaining
-                remaining = 0.0
-                break
-
-        if remaining > 1e-15:
-            _distribute_budget_proportionally(probability, remaining, weights, np.ones(size, dtype=bool))
+        probability = _waterfill_upper_concave_envelope(q_grid, expected_u, budget, weights)
         if regime.audit_commitment_buckets >= 2:
             return _solve_menu_constrained_bands(
                 q_grid=q_grid,

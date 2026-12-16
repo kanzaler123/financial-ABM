@@ -102,24 +102,32 @@ class InvestorPopulation:
         market_annual_variance: float,
         attribute: FloatArray,
         config: MarketConfig,
+        _holdings_who: FloatArray | None = None,
+        _cash_who: FloatArray | None = None,
     ) -> FloatArray:
         """Share orders, shape (len(who), n_firms), before any constraint."""
         gamma = self.risk_aversion[who]
-        equity_share = np.clip(
-            (market_expected_return - config.risk_free_rate) / (gamma * market_annual_variance),
-            0.0,
-            config.max_equity_share,
-        )
-        utility = (
-            expected_returns[None, :]
-            - gamma[:, None] * annual_market_covariance[None, :]
-            + self.taste[who, None] * attribute[None, :]
-        )
-        scaled = self.choice_intensity[who, None] * utility
-        scaled -= scaled.max(axis=1, keepdims=True)
-        tilt = prices[None, :] * np.exp(scaled)
-        weights = tilt / tilt.sum(axis=1, keepdims=True)
-        wealth = self.cash[who] + self.holdings[who] @ prices
-        target_value = (wealth * equity_share)[:, None] * weights
-        current_value = self.holdings[who] * prices[None, :]
-        return config.rebalance_speed * (target_value - current_value) / prices[None, :]
+        if market_annual_variance > 0.0:
+            equity_share = np.clip(
+                (market_expected_return - config.risk_free_rate) / (gamma * market_annual_variance),
+                0.0,
+                config.max_equity_share,
+            )
+        else:
+            fill = config.max_equity_share if market_expected_return > config.risk_free_rate else 0.0
+            equity_share = np.full(gamma.shape, fill, dtype=np.float64)
+        holdings_who = self.holdings[who] if _holdings_who is None else _holdings_who
+        cash_who = self.cash[who] if _cash_who is None else _cash_who
+        buf = expected_returns[None, :] - gamma[:, None] * annual_market_covariance[None, :]
+        buf += self.taste[who, None] * attribute[None, :]
+        buf *= self.choice_intensity[who, None]
+        buf -= buf.max(axis=1, keepdims=True)
+        np.exp(buf, out=buf)
+        buf *= prices[None, :]
+        buf /= buf.sum(axis=1, keepdims=True)
+        wealth = cash_who + holdings_who @ prices
+        buf *= (wealth * equity_share)[:, None]
+        buf -= holdings_who * prices[None, :]
+        buf *= config.rebalance_speed
+        buf /= prices[None, :]
+        return buf

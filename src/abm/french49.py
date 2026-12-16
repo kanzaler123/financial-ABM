@@ -8,6 +8,7 @@ import hashlib
 import json
 import shutil
 import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -100,6 +101,8 @@ def download_french49_snapshot(
     destination = Path(snapshot_dir)
     if destination.exists():
         raise FileExistsError(destination)
+    if urllib.parse.urlsplit(source_url).scheme not in ("http", "https"):
+        raise ValueError("source_url must use http or https")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="french49-", dir=destination.parent
@@ -150,10 +153,15 @@ def parse_french49_zip(path: str | Path) -> French49Dataset:
         text = archive.read(candidates[0]).decode("latin-1")
     lines = text.splitlines()
     marker_index = next(
-        index
-        for index, line in enumerate(lines)
-        if "Average Value Weighted Returns -- Daily" in line
+        (
+            index
+            for index, line in enumerate(lines)
+            if "Average Value Weighted Returns -- Daily" in line
+        ),
+        None,
     )
+    if marker_index is None:
+        raise ValueError("could not locate the value-weighted daily French 49 marker")
     reader = csv.reader(lines[marker_index + 1 :])
     header: list[str] | None = None
     date_values: list[np.datetime64] = []

@@ -16,6 +16,7 @@ from pathlib import Path
 from statistics import NormalDist
 
 from ..manifest import canonical_json_bytes, sha256_file
+from .runner import write_json as _write_json
 
 
 RULES = {
@@ -171,12 +172,6 @@ def analyze_phase(frozen: dict, summary: dict) -> dict:
               "core_validation_failures": sum(cell["core_validation_failures"] for cell in cells), "cells": cells}
     canonical_json_bytes(result)
     return result
-
-
-def _write_json(path, payload):
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
 
 
 def archive_phase(destination: str | Path) -> Path:

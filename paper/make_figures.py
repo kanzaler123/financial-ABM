@@ -627,7 +627,7 @@ def fig_stackelberg(mas: dict) -> None:
         ("S_oracle_hid", "$S_{\\mathrm{orc}}^{\\mathrm{hid}}$ (100%)", PROP, "D", False, (-5, 13), "right"),
         ("S_obs", "$S_{\\mathrm{obs}}$ (1×)", INFO, "o", True, (6, -9), "left"),
         ("S_obs_sig", "$S_{\\mathrm{obs}}^{\\mathrm{sig}}$ (1×)", INFO, "s", True, (7, -2), "left"),
-        ("S_oracle_eq", "$S_{\\mathrm{orc}}$ (upper bd.)", PROP, "D", True, (7, 0), "left"),
+        ("S_oracle_eq", "$S_{\\mathrm{orc}}$ (full-info)", PROP, "D", True, (7, 0), "left"),
     ]
     coords = {}
     for key, label, col, mk, filled, off, ha in pts:
@@ -667,7 +667,7 @@ def fig_stackelberg(mas: dict) -> None:
     ax1.set_ylim(-0.245, 0.315)
     ax1.set_xlabel("Audit hit rate (% of audits finding inflation)")
     ax1.set_ylabel("True ESG vs. random B (SD)")
-    ax1.set_title("(a) RMAB-Stackelberg VoC & VoI (§29)", loc="left", fontsize=8.6, color=INK)
+    ax1.set_title("(a) RMAB-Stackelberg commitment & information value", loc="left", fontsize=8.4, color=INK)
     grid_y(ax1)
 
     # Panel (b): Communication-granularity curve (§32C-1)
@@ -698,7 +698,7 @@ def fig_stackelberg(mas: dict) -> None:
     eb_lo = [0.0, s32c["EB_g2"]["vs_eb_baseline_eq"]["ci_low"], s32c["EB_S_obs"]["vs_eb_baseline_eq"]["ci_low"]]
     eb_hi = [0.0, s32c["EB_g2"]["vs_eb_baseline_eq"]["ci_high"], s32c["EB_S_obs"]["vs_eb_baseline_eq"]["ci_high"]]
     ax2.plot(eb_x, eb_ys, color=FIXED, linestyle="--", linewidth=1.25, zorder=2,
-             label="Empirical-belief learner (vs. EB_B)")
+             label="Empirical-belief learner (vs. baseline)")
     ax2.vlines(eb_x[1:], eb_lo[1:], eb_hi[1:], color=FIXED, linewidth=1.2, zorder=2)
     ax2.plot(eb_x, eb_ys, linestyle="none", marker="D", markersize=5.2, color=FIXED,
              markerfacecolor="white", markeredgewidth=1.35, zorder=4)
@@ -712,19 +712,19 @@ def fig_stackelberg(mas: dict) -> None:
     ax2.set_ylim(-0.145, 0.182)
     ax2.set_xlabel("Published risk bands $G$ ($\\log_2 G$ bits)")
     ax2.set_ylabel("True ESG vs. own random B (SD)")
-    ax2.set_title("(b) Communication granularity (§32C-1)", loc="left", fontsize=8.6, color=INK)
+    ax2.set_title("(b) Coarse risk-band communication", loc="left", fontsize=8.4, color=INK)
     grid_y(ax2)
     ax2.legend(loc="upper left", frameon=True, facecolor="white", edgecolor="none",
                framealpha=0.9, fontsize=6.9, handletextpad=0.35)
 
     fig.tight_layout(w_pad=1.35)
     save(fig, "fig_stackelberg",
-         "Bayesian dynamic RMAB-Stackelberg audits (§29, seeds 71001–71030) and G-band communication granularity (§32C-1, "
-         "seeds 76001–76030; 30 paired seeds each, paired 95% intervals). (a) Pure-public history-only S_obs matches 2× "
-         "random budget A2 at 1× budget and beats hidden Bayes clearing S_obs_hid (92.1% hit rate) by +0.128 SD; adding "
-         "public report signals S_obs_sig beats A2 (+0.032 SD). (b) Incentive-compatible G-band menus capture 63% (G=5) "
-         "and 72% (G=8, 3 bits) of exact S_obs gain for forward-looking firms, whereas unquantified 2-band labels fail to "
-         "rescue empirical-belief learners (G5 unresolved, Holm p = 0.539).")
+         "Bayesian dynamic RMAB-Stackelberg audits and G-band communication granularity (30 paired seeds each, paired 95% "
+         "intervals). (a) Pure-public history-only S_obs reaches gains close to 2× random budget A2 at 1× budget (exploratory) and beats hidden Bayes "
+         "clearing S_obs_hid (92.1% hit rate) by +0.128 SD; adding public report signals S_obs_sig beats A2 (+0.032 SD). "
+         "(b) Incentive-compatible G-band menus capture 63% (G=5) and 72% (G=8, 3 bits) of exact S_obs gain for "
+         "forward-looking firms, whereas unquantified 2-band labels fail to rescue empirical-belief learners (G5 unresolved, "
+         "Holm p = 0.539).")
 
 
 def fig_remedies(mas: dict) -> None:
@@ -769,7 +769,7 @@ def fig_remedies(mas: dict) -> None:
     ax1.set_yticklabels([r[0] for r in rows_a], fontsize=7.2)
     ax1.set_xlim(-0.01, 0.56)
     ax1.set_xlabel("True ESG vs. B (SD); label = gain (wash %)")
-    ax1.set_title("(a) Partial-obs. remedies (§31, detected_bayes)", loc="left", fontsize=8.3, color=INK)
+    ax1.set_title("(a) Partial-observability remedies", loc="left", fontsize=8.3, color=INK)
     ax1.grid(axis="x", color=GRID, linewidth=0.5)
     ax1.set_axisbelow(True)
 
@@ -801,13 +801,13 @@ def fig_remedies(mas: dict) -> None:
               markerfacecolor="white", markeredgewidth=1.3, zorder=2, label="Resource cost (bp)")
     ax2r.axhline(b_res, color=INK_2, linestyle=":", linewidth=0.8)
     ax2r.text(0.01, b_res - 0.14, f"B ({b_res:.2f} bp)", ha="left", va="top", fontsize=6.6, color=INK_2)
-    ax2r.annotate("−2.89 bp\nfree lunch", xy=(0.68, g_res[3]), xytext=(0.43, 2.35),
+    ax2r.annotate("−2.89 bp\ncost drop", xy=(0.68, g_res[3]), xytext=(0.43, 2.35),
                   ha="center", va="center", fontsize=6.8, color=FIXED,
                   arrowprops=dict(arrowstyle="->", color=FIXED, linewidth=0.75))
     ax2r.set_ylim(1.8, 6.2)
     ax2r.set_ylabel("Total resource cost (bp)", color=FIXED)
     ax2r.tick_params(axis="y", colors=FIXED)
-    ax2.set_title("(b) Hysteresis & resource free lunch (§32B)", loc="left", fontsize=8.3, color=INK)
+    ax2.set_title("(b) Hysteresis & social resource cost", loc="left", fontsize=8.3, color=INK)
 
     # Panel (c): §32B Statutory floor phase transition
     mins = [0.00, 0.03, 0.06, 0.15, 0.25]
@@ -823,14 +823,14 @@ def fig_remedies(mas: dict) -> None:
     ax3.vlines(mins, m_lo, m_hi, color=PROP, linewidth=1.25, zorder=4)
     ax3.text(0.038, 0.355, "$a_{\\mathrm{ins}}$\n0.035", ha="left", va="top", fontsize=6.6, color=FIXED)
     ax3.text(0.087, 0.355, "$a^* = 0.0827$", ha="left", va="top", fontsize=6.7, color=INK)
-    ax3.annotate("0% wash\nsaturated", xy=(0.15, m_y[3] - 0.008), xytext=(0.185, 0.165),
+    ax3.annotate("0.0% wash", xy=(0.15, m_y[3] - 0.008), xytext=(0.185, 0.165),
                  ha="center", va="center", fontsize=6.8, color=PROP,
                  arrowprops=dict(arrowstyle="->", color=PROP, linewidth=0.75))
     ax3.set_xlim(-0.012, 0.27)
     ax3.set_ylim(0.0, 0.375)
     ax3.set_xlabel("Statutory minimum quality $a_{\\min}$ (F16, choice)")
     ax3.set_ylabel("True ESG vs. B (SD)")
-    ax3.set_title("(c) Statutory floor phase transition (§32B)", loc="left", fontsize=8.3, color=INK)
+    ax3.set_title("(c) Statutory floor phase transition", loc="left", fontsize=8.3, color=INK)
     grid_y(ax3)
 
     # Panel (d): §32B Quadratic effort-cost Pareto frontier
@@ -854,18 +854,18 @@ def fig_remedies(mas: dict) -> None:
     ax4.set_ylim(0.0, 0.375)
     ax4.set_xlabel("Verifier effort cost ($\\times 10^{-3}$ model units)")
     ax4.set_ylabel("True ESG vs. B (SD)")
-    ax4.set_title("(d) Effort-cost Pareto frontier (§32B)", loc="left", fontsize=8.3, color=INK)
+    ax4.set_title("(d) Effort-cost Pareto frontier", loc="left", fontsize=8.3, color=INK)
     grid_y(ax4)
     ax4.legend(loc="center right", bbox_to_anchor=(1.0, 0.43), frameon=True, facecolor="white", edgecolor="none",
                framealpha=0.92, fontsize=6.5, handletextpad=0.3)
 
     save(fig, "fig_remedies",
-         "Partial-observability assurance remedies (§31, seeds 73001–73030) and phase-transition / Pareto frontier sweeps "
-         "(§32B, seeds 75001–75030; 30 paired seeds, paired 95% intervals, detected_bayes). (a) Under 50.5× monitoring "
-         "blindness, runtime hysteresis (γ=0.7) cures both 100× 3-cycles and firm-choice escape cycles (recovering 97.3% "
-         "of transparency I); annual rotation also closes escape. (b) Hysteresis cuts total resource cost by −2.89 bp "
-         "(5.55 to 2.66 bp). (c) Statutory floor exhibits a sharp phase transition across a_ins = 0.0346 to a* = 0.0827. "
-         "(d) Under quadratic effort cost, a fixed floor saves 73%–90% verifier effort over pulsed hysteresis when a* is known.")
+         "Partial-observability assurance remedies and phase-transition / Pareto frontier sweeps (30 paired seeds each, "
+         "paired 95% intervals). (a) Under 50.5× monitoring blindness, scrutiny hysteresis (γ=0.7) mitigates both 100× 3-cycles "
+         "and firm-choice escape cycles (recovering 97.3% of transparency I); annual rotation also closes escape. "
+         "(b) Hysteresis cuts total social resource cost by −2.89 bp (5.55 to 2.66 bp). (c) Statutory floor exhibits a sharp "
+         "phase transition across a_ins = 0.0346 to a* = 0.0827. (d) Under quadratic effort cost, a fixed floor saves "
+         "73%–90% verifier effort over pulsed hysteresis when a* is known.")
 
 
 def fig_bounded(mas: dict) -> None:
@@ -901,8 +901,8 @@ def fig_bounded(mas: dict) -> None:
     ax1.set_yticks(ys)
     ax1.set_yticklabels([r[0] for r in rows], fontsize=7.5)
     ax1.set_xlim(-0.19, 0.485)
-    ax1.set_xlabel("True ESG vs. baseline EB_B (SD)")
-    ax1.set_title("(a) Online belief learning (§30, zero leakage)", loc="left", fontsize=8.5, color=INK)
+    ax1.set_xlabel("True ESG vs. empirical-belief baseline (SD)")
+    ax1.set_title("(a) Online empirical-belief learning", loc="left", fontsize=8.5, color=INK)
     ax1.grid(axis="x", color=GRID, linewidth=0.5)
     ax1.set_axisbelow(True)
 
@@ -910,10 +910,10 @@ def fig_bounded(mas: dict) -> None:
     x = [0, 1, 2]
     tiers = ("wash_share_large", "wash_share_mid", "wash_share_small")
     series = [
-        ("EB_B", "Baseline (EB_B)", INK, ":", "o", True),
-        ("EB_V", "Value target (EB_V)", FIXED, "-", "o", True),
-        ("EB_F16_bayes", "Choice 16× (EB_F16)", INFO, "--", "D", False),
-        ("EB_F100_bayes_smooth", "Hysteresis (EB_F100_sm)", PROP, "-", "D", True),
+        ("EB_B", "Baseline (B)", INK, ":", "o", True),
+        ("EB_V", "Value target (V)", FIXED, "-", "o", True),
+        ("EB_F16_bayes", "Choice 16× (F16)", INFO, "--", "D", False),
+        ("EB_F100_bayes_smooth", "Hysteresis (F100+hyst.)", PROP, "-", "D", True),
     ]
     for key, label, col, ls, mk, filled in series:
         vals = [100.0 * s30[key][t] for t in tiers]
@@ -930,18 +930,18 @@ def fig_bounded(mas: dict) -> None:
     ax2.set_ylim(-2, 85)
     ax2.set_xlabel("Firm size tier")
     ax2.set_ylabel("Within-tier inflating rate (%)")
-    ax2.set_title("(b) Tier displacement & hysteresis cure", loc="left", fontsize=8.5, color=INK)
+    ax2.set_title("(b) Tier displacement & hysteresis effect", loc="left", fontsize=8.5, color=INK)
     grid_y(ax2)
     ax2.legend(loc="upper right", frameon=True, facecolor="white", edgecolor="none",
                framealpha=0.92, fontsize=6.7, handletextpad=0.35)
 
     fig.tight_layout(w_pad=1.35)
     save(fig, "fig_bounded",
-         "Zero-leakage online empirical-belief bounded rationality (§30, seeds 72001–72030, 30 paired seeds, paired 95% "
-         "intervals). Firms never read post-switch policy parameters, updating audit, fine and assurance beliefs strictly "
-         "from realised events via discounted Beta-Binomial posteriors and Thompson sampling. (a) Assurance hysteresis "
-         "matches transparency I (+0.357 vs +0.355 SD), whereas coarse-belief Stackelberg S_obs degrades below EB_B "
-         "(−0.050 SD). (b) Value targeting spontaneously displaces greenwashing from large to small firms (L2a/L2b).")
+         "Online empirical-belief bounded rationality (30 paired seeds, paired 95% intervals). Firms never read post-switch "
+         "policy parameters, updating audit, fine and assurance beliefs strictly from realised events via discounted "
+         "Beta-Binomial posteriors and Thompson sampling. (a) Assurance hysteresis is close to transparency I (+0.357 vs +0.355 "
+         "SD), whereas coarse-belief Stackelberg S_obs degrades below baseline (−0.050 SD). (b) Value targeting spontaneously "
+         "displaces greenwashing from large to small firms.")
 
 
 def fig_generalization(mas: dict) -> None:
@@ -982,8 +982,8 @@ def fig_generalization(mas: dict) -> None:
     ax1.set_yticks(yq)
     ax1.set_yticklabels([r[0] for r in rows_q], fontsize=7.1)
     ax1.set_xlim(-0.050, 0.098)
-    ax1.set_xlabel("True ESG vs. Q_B (SD)")
-    ax1.set_title("(a) Empirical persistence $Q$ (§32A)", loc="left", fontsize=8.4, color=INK)
+    ax1.set_xlabel("True ESG vs. baseline $Q_B$ (SD)")
+    ax1.set_title("(a) Empirical rating persistence $Q$", loc="left", fontsize=8.4, color=INK)
     ax1.grid(axis="x", color=GRID, linewidth=0.5)
     ax1.set_axisbelow(True)
 
@@ -1002,7 +1002,7 @@ def fig_generalization(mas: dict) -> None:
     yai = list(range(len(rows_ai) - 1, -1, -1))
     ax2.axvline(0.0, color=INK_2, linewidth=0.6)
     ax2.axvline(ai_i, color=INFO, linestyle="--", linewidth=0.95, zorder=1)
-    ax2.text(ai_i + 0.012, 0.2, f"AI_I\n+{ai_i:.3f}", ha="left", va="bottom", fontsize=6.7, color=INFO)
+    ax2.text(ai_i + 0.012, 0.2, f"Transp.\n+{ai_i:.3f}", ha="left", va="bottom", fontsize=6.7, color=INFO)
     for y, (_label, key, col, mk) in zip(yai, rows_ai):
         vb = s32c2[key]["vs_baseline_eq"]
         vbc = s32c2[key]["vs_baseline_eq_clean"]
@@ -1022,8 +1022,8 @@ def fig_generalization(mas: dict) -> None:
     ax2.set_yticks(yai)
     ax2.set_yticklabels([r[0] for r in rows_ai], fontsize=7.1)
     ax2.set_xlim(-0.07, 0.72)
-    ax2.set_xlabel("True level vs. AI_B (SD); (wash %)")
-    ax2.set_title("(b) Non-ESG domain: ai_washing (§32C-2)", loc="left", fontsize=8.4, color=INK)
+    ax2.set_xlabel("True capability vs. baseline (SD); (wash %)")
+    ax2.set_title("(b) Non-ESG AI-washing market", loc="left", fontsize=8.4, color=INK)
     ax2.grid(axis="x", color=GRID, linewidth=0.5)
     ax2.set_axisbelow(True)
     ax2.legend(loc="lower right", frameon=True, facecolor="white", edgecolor="none",
@@ -1032,11 +1032,11 @@ def fig_generalization(mas: dict) -> None:
     fig.tight_layout(w_pad=1.4)
     save(fig, "fig_generalization",
          "Cross-regime and cross-domain generalization (30 paired seeds each, paired 95% intervals). (a) Under empirically "
-         "estimated persistence Q(0.505, 0.423) (§32A, seeds 74001–74030, 0 core-val failures), pure-history S_obs beats "
-         "transparency Q_I (+0.012 SD) and assurance hysteresis achieves >3× Q_I's gain; noisy score filtering S_obs_sig "
-         "degrades below S_obs (−0.017 SD) under high exogenous noise (sigma_r = 0.351). (b) In the non-ESG ai_washing "
-         "domain (§32C-2, seeds 77001–77030; baseline wash 65.9%), all 6 primary contrasts hold identically across full "
-         "n=30 (filled) and clean n=15 without price-cap hits (hollow), with hysteresis cutting washing to 4.4%.")
+         "estimated persistence Q(0.505, 0.423), pure-history S_obs beats transparency Q_I (+0.012 SD) and assurance "
+         "hysteresis achieves >3× Q_I's gain; noisy score filtering S_obs_sig degrades below S_obs (−0.017 SD) under high "
+         "exogenous noise (sigma_r = 0.351). (b) In a non-ESG AI-washing market (baseline wash 65.9%), all 6 primary "
+         "contrasts replicate with matching signs across full n=30 (filled) and clean n=15 without price-cap hits (hollow), with "
+         "hysteresis cutting washing to 4.4% and overtaking transparency by +0.268 SD.")
 
 
 def main() -> None:

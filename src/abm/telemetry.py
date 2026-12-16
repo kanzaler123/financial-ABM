@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import queue
@@ -231,31 +232,44 @@ def write_telemetry(
             )
             """
         )
-        rows = []
-        for event in events:
-            rows.append(
-                (
-                    event.run_id,
-                    event.sim_time,
-                    event.sequence_no,
-                    event.event_type,
-                    *(float(event.payload[column]) for column in TELEMETRY_COLUMNS),
-                    json.dumps(
-                        event.payload,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        allow_nan=False,
-                    ),
+        if events:
+            bulk_csv = destination / f".telemetry.{os.getpid()}.bulk.csv"
+            try:
+                with bulk_csv.open("w", encoding="utf-8", newline="") as handle:
+                    writer = csv.writer(handle, lineterminator="\n")
+                    writer.writerows(
+                        (
+                            event.run_id,
+                            event.sim_time,
+                            event.sequence_no,
+                            event.event_type,
+                            *(float(event.payload[column]) for column in TELEMETRY_COLUMNS),
+                            json.dumps(
+                                event.payload,
+                                sort_keys=True,
+                                separators=(",", ":"),
+                                allow_nan=False,
+                            ),
+                        )
+                        for event in events
+                    )
+                escaped_csv = str(bulk_csv).replace("'", "''")
+                connection.execute(
+                    f"""
+                    COPY telemetry FROM '{escaped_csv}' (
+                        FORMAT CSV,
+                        AUTO_DETECT false,
+                        DELIMITER ',',
+                        HEADER false,
+                        QUOTE '"',
+                        ESCAPE '"',
+                        NEW_LINE '\\n',
+                        FORCE_NOT_NULL (run_id, event_type, payload_json)
+                    )
+                    """
                 )
-            )
-        connection.executemany(
-            """
-            INSERT INTO telemetry VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-            )
-            """,
-            rows,
-        )
+            finally:
+                bulk_csv.unlink(missing_ok=True)
         escaped_parquet_path = str(parquet_path).replace("'", "''")
         connection.execute(
             f"""
