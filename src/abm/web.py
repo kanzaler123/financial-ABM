@@ -73,16 +73,26 @@ class ActiveRun:
             return
         self._channels_closed = True
         for channel in (self.telemetry_queue, self.command_queue, self.completion_queue, self.status_queue):
-            try:
-                channel.close()
-            except (OSError, ValueError):
-                pass
+            cancel = getattr(channel, "cancel_join_thread", None)
+            if callable(cancel):
+                try:
+                    cancel()
+                except (OSError, ValueError):
+                    pass
+            close = getattr(channel, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except (OSError, ValueError):
+                    pass
 
     def refresh(self) -> None:
         with self._refresh_lock:
             self._refresh_locked()
 
     def _refresh_locked(self) -> None:
+        if self._channels_closed:
+            return
         while True:
             try:
                 self.events.append(
@@ -116,7 +126,9 @@ class ActiveRun:
             self.state = "failed"
             self.error = f"worker exited without completion (exit code {self.process.exitcode})"
         if self.state in ("completed", "failed") and not self.process.is_alive():
-            self.process.join(timeout=0.0)
+            join = getattr(self.process, "join", None)
+            if callable(join):
+                join(timeout=0.0)
             self._close_channels()
 
     def _apply(self, update: Mapping[str, Any]) -> None:
@@ -655,7 +667,9 @@ def create_app(
             active.refresh()
             if active.state not in ("completed", "failed"):
                 raise HTTPException(status.HTTP_409_CONFLICT, "run is still active")
-            active.process.join(timeout=1.0)
+            join = getattr(active.process, "join", None)
+            if callable(join):
+                join(timeout=1.0)
         path = run_dir / filename
         if not path.is_file():
             raise HTTPException(status.HTTP_404_NOT_FOUND)
